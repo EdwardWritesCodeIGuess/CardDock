@@ -1,0 +1,91 @@
+# CardDock
+
+A native Mac flashcard app. Make decks of terms and definitions, then study them four ways: flip through flashcards, learn them in adaptive rounds, take a graded practice test, or race the clock in Match. It works with [StudyDock](https://github.com/EdwardWritesCodeIGuess/StudyDock2): open any quiz or test there and choose **Study Flashcards**.
+
+## Install
+
+Open **Terminal** (⌘Space, type `Terminal`, press Return), paste this line, and press Return:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/EdwardWritesCodeIGuess/CardDock/main/install.sh | bash
+```
+
+That downloads CardDock, puts it in Applications, and opens it.
+
+- Needs macOS 14 or later.
+- If no ready-made download exists yet, the installer builds the app on your Mac. That takes about a minute and needs Apple's free command-line tools. The installer opens the window that installs them if they're missing.
+- To update later, run the same line again. Your decks are kept, and the previous app goes to the Trash.
+
+## Study modes
+
+| | |
+|---|---|
+| **Flashcards** | Click or press Space to flip. Sort cards into *Know it* (→) and *Still learning* (←), then study only the ones you missed. Shuffle, starred-only, choose which side is the front, and have cards read aloud in their own language. |
+| **Learn** | Rounds of seven cards. Each card is asked as multiple choice first, then you type it. A miss comes back later in the same round. Starts with your weakest cards. |
+| **Test** | Pick how many questions and which kinds: true/false, multiple choice, written, matching. It's graded at the end, with the right answer shown under each miss. |
+| **Match** | Pair six terms with their definitions as fast as you can. A wrong pair adds a second. Your best time is saved per deck. |
+
+**Typed answers are graded leniently.** Capitals, punctuation, extra spaces, leading articles ("the", "el", "la"…), and anything in parentheses are ignored. Answers with alternatives ("big; large") accept either one. A missing accent or a one-letter typo in a long word counts as right, with a note. If the grader still gets it wrong, click **I was right**.
+
+**Progress is remembered per card**: *Not studied → Still learning → Almost there → Mastered*. Recognizing an answer moves a card up to *Almost there*. Typing it from memory after that masters it. Mastered cards come back for review after a few days, sooner if a test is close.
+
+## Making decks
+
+- **Type them.** ⌘N, then fill in term and definition. Tab moves between boxes and ⌘Return adds a card.
+- **Paste a list.** ⇧⌘I. One card per line, with term and definition split by a tab, a dash, a colon, or `=`. You can also set your own separator, or put each card on its own paragraph. A preview shows the cards before you add them. Lists copied from a spreadsheet, or exported as text from another flashcard app, paste straight in.
+- **Open a file.** `.txt`, `.tsv`, or `.csv`.
+- **From StudyDock.** Study Flashcards on an item with no deck offers a new deck pre-filled from the item's notes and attached files.
+
+Decks can be exported as text or CSV (••• menu on a deck), or copied as text.
+
+## With StudyDock
+
+The apps are separate downloads in separate repositories, with separate libraries. They link to each other:
+
+- **StudyDock → CardDock.** *Study Flashcards* on any item opens its deck, or offers to make one.
+- **Link a deck.** *Link to StudyDock…* on a deck lets you pick the quiz or test it's for in StudyDock.
+- **Countdown and daily goal.** A linked deck shows the date, days left, and how many cards to study each day to master the whole deck in time.
+- **Review sessions.** *Plan a Review Session…* opens StudyDock's add sheet filled in, which then goes to Reminders like any homework.
+- **Matching themes.** CardDock has the same six themes as StudyDock and follows StudyDock's theme when StudyDock opens it.
+
+How it works, URL by URL: [INTEGRATION.md](INTEGRATION.md).
+
+### Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| ⌘N / ⇧⌘I | New deck / new deck from pasted text |
+| ⌘E | Edit the open deck |
+| ⌥⌘1 – ⌥⌘4 | Flashcards, Learn, Test, Match |
+| ⌘1 / ⌘2 | All decks / decks for StudyDock |
+| Esc | Back to the deck, then back to the library |
+| Space, ← → , S | Flip, sort or move, star (Flashcards) |
+| 1 – 4, Return | Pick a choice, continue (Learn) |
+
+## Privacy
+
+Decks stay on your Mac, in CardDock's sandboxed library. Nothing is uploaded, and the app has no network access. Read-aloud uses macOS's built-in voices.
+
+## Building from source
+
+Needs macOS 14 or later and Apple's command-line tools (`xcode-select --install`). Xcode, third-party packages, and API keys aren't needed.
+
+```sh
+git clone https://github.com/EdwardWritesCodeIGuess/CardDock.git
+cd CardDock
+bash install.sh              # build, install into Applications, open
+bash Scripts/build-mac.sh    # or just build build/CardDock.app
+bash Scripts/check-core.sh   # run the behavior checks
+```
+
+Layout:
+
+- `Sources/CardDockCore`: models, importer, answer grading, Learn rounds, test builder, Match, and the StudyDock link contract. No UI.
+- `Sources/CardDockApp`: SwiftUI screens and themes.
+- `Scripts`: the build script, behavior checks, and icon drawing (`swift Scripts/make-icon.swift <folder>.iconset && iconutil -c icns <folder>.iconset -o Resources/CardDock.icns`).
+
+To look around with sample decks that never touch your library: `open build/CardDock.app --args --demo`. To save a PNG of every screen: `open build/CardDock.app --args --demo --render-all <folder inside the app's container>`.
+
+### Releasing
+
+Push a tag such as `v1.0.1`. The **Release** workflow builds a universal app, zips it, and attaches `CardDock.zip` to a GitHub release. That zip is what the one-line installer downloads. Builds are ad-hoc signed. Developer ID signing and notarization need an Apple Developer account (`CODE_SIGN_IDENTITY` is honored by `Scripts/build-mac.sh`).

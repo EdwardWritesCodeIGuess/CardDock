@@ -1,0 +1,232 @@
+import Foundation
+import SwiftUI
+import CardDockCore
+
+@MainActor
+final class DeckStore: ObservableObject {
+    @Published private(set) var snapshot = LibrarySnapshot()
+    @Published var message: String?
+    @Published private(set) var readOnly = false
+    let directory: URL
+    let demo: Bool
+    private let file: URL
+
+    var decks: [Deck] { snapshot.decks }
+    var history: [StudyRecord] { snapshot.history }
+    /// Decks studied for something in StudyDock, soonest first.
+    var linked: [Deck] { decks.filter { $0.studyDock != nil }.sorted { ($0.testDate ?? .distantFuture) < ($1.testDate ?? .distantFuture) } }
+    var subjects: [String] {
+        var seen = Set<String>()
+        return decks.map { $0.subject.trimmed }.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }.sorted()
+    }
+    var streak: Int { Streak.days(history) }
+    var minutesToday: Int { history.filter { Calendar.current.isDateInToday($0.finishedAt) }.reduce(0) { $0 + $1.seconds } / 60 }
+    var cardsDue: Int { decks.reduce(0) { $0 + $1.dueCards().count } }
+
+    init(demo: Bool = false) {
+        self.demo = demo
+        directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(demo ? "CardDock-Preview" : "CardDock", isDirectory: true)
+        file = directory.appendingPathComponent("library.json")
+        if demo { snapshot.decks = Self.samples(); snapshot.history = Self.sampleHistory(snapshot.decks) }
+        else {
+            do { snapshot = try LibraryFile.read(from: file) }
+            catch {
+                readOnly = true
+                message = "Your saved decks could not be read, so nothing will be changed. They are preserved at \(file.path). Restore a valid copy, then reopen CardDock. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func deck(_ id: UUID?) -> Deck? { id.flatMap { id in decks.first { $0.id == id } } }
+    func deck(forTask id: UUID) -> Deck? { decks.first { $0.studyDock?.matches(id) == true } }
+
+    @discardableResult
+    private func commit(_ change: (inout LibrarySnapshot) -> Void) -> Bool {
+        guard !readOnly else { message = "CardDock is read-only until your saved decks can be read."; return false }
+        var updated = snapshot
+        change(&updated)
+        do {
+            if !demo { try LibraryFile.write(updated, to: file) }
+            snapshot = updated
+            return true
+        } catch { message = "Could not save your change: \(error.localizedDescription)"; return false }
+    }
+
+    private func update(_ id: UUID, _ change: (inout Deck) -> Void) {
+        commit { state in
+            guard let index = state.decks.firstIndex(where: { $0.id == id }) else { return }
+            change(&state.decks[index])
+        }
+    }
+
+    /// Saves a deck from the editor. Blank rows are dropped; progress on unchanged cards is kept.
+    @discardableResult
+    func save(_ deck: Deck) -> Bool {
+        var clean = deck
+        clean.title = deck.title.trimmed
+        clean.subject = deck.subject.trimmed
+        clean.cards = deck.cards.filter { !$0.isBlank }.map { card in
+            var card = card
+            card.term = card.term.trimmed; card.definition = card.definition.trimmed
+            if let old = self.deck(deck.id)?.cards.first(where: { $0.id == card.id }), old.term != card.term || old.definition != card.definition {
+                card.progress = CardProgress()   // A rewritten card is a new thing to learn.
+            }
+            return card
+        }
+        guard !clean.title.isEmpty else { message = "Give the deck a title first."; return false }
+        clean.updatedAt = Date()
+        return commit { state in
+            if let i = state.decks.firstIndex(where: { $0.id == clean.id }) { state.decks[i] = clean }
+            else { state.decks.append(clean) }
+        }
+    }
+
+    func delete(_ id: UUID) {
+        commit { state in
+            state.decks.removeAll { $0.id == id }
+            state.history.removeAll { $0.deckID == id }
+        }
+    }
+
+    func duplicate(_ id: UUID) -> Deck? {
+        guard let original = deck(id) else { return nil }
+        var copy = Deck(title: "\(original.title) copy", subject: original.subject, summary: original.summary,
+                        cards: original.cards.map { Card(term: $0.term, definition: $0.definition, starred: $0.starred) })
+        copy.studyDock = nil
+        return commit { $0.decks.append(copy) } ? copy : nil
+    }
+
+    func toggleStar(_ deckID: UUID, _ cardID: UUID) {
+        update(deckID) { deck in
+            if let i = deck.cards.firstIndex(where: { $0.id == cardID }) { deck.cards[i].starred.toggle() }
+        }
+    }
+
+    /// Remembers how an answer went so later sessions start with the weakest cards.
+    func record(_ deckID: UUID, _ cardID: UUID, correct: Bool, written: Bool) {
+        update(deckID) { deck in
+            let testDate = deck.testDate
+            if let i = deck.cards.firstIndex(where: { $0.id == cardID }) {
+                deck.cards[i].progress.record(correct: correct, written: written, testDate: testDate)
+            }
+        }
+    }
+
+    func resetProgress(_ deckID: UUID) {
+        update(deckID) { deck in for i in deck.cards.indices { deck.cards[i].progress = CardProgress() } }
+    }
+
+    func finish(_ deckID: UUID, mode: StudyMode, seconds: Int, correct: Int = 0, total: Int = 0) {
+        guard seconds > 0 || total > 0 else { return }
+        commit { state in
+            state.history.append(StudyRecord(deckID: deckID, mode: mode, seconds: seconds, correct: correct, total: total))
+            if let i = state.decks.firstIndex(where: { $0.id == deckID }) {
+                state.decks[i].studySeconds += seconds
+                state.decks[i].lastStudied = Date()
+            }
+        }
+    }
+
+    /// Returns true when the time beats the deck's best.
+    @discardableResult
+    func matchFinished(_ deckID: UUID, time: Double) -> Bool {
+        guard let deck = deck(deckID) else { return false }
+        let record = deck.bestMatchTime.map { time < $0 } ?? true
+        if record { update(deckID) { $0.bestMatchTime = time } }
+        return record
+    }
+
+    // MARK: StudyDock
+
+    func link(_ deckID: UUID, to item: StudyDockItem) {
+        commit { state in
+            // One deck per StudyDock item: move the link if another deck had it.
+            for i in state.decks.indices where state.decks[i].id != deckID && state.decks[i].studyDock?.taskID == item.id {
+                state.decks[i].studyDock = nil
+            }
+            guard let i = state.decks.firstIndex(where: { $0.id == deckID }) else { return }
+            var link = item.link
+            if state.decks[i].studyDock?.taskID == item.id { link.sessionIDs = state.decks[i].studyDock?.sessionIDs ?? [] }
+            state.decks[i].studyDock = link
+        }
+    }
+
+    func unlink(_ deckID: UUID) { update(deckID) { $0.studyDock = nil } }
+
+    func addSession(_ deckID: UUID, _ sessionID: UUID) {
+        update(deckID) { deck in
+            if deck.studyDock?.sessionIDs.contains(sessionID) == false { deck.studyDock?.sessionIDs.append(sessionID) }
+        }
+    }
+
+    /// StudyDock sends the item's current title and date with every link, so keep ours fresh.
+    func refresh(from item: StudyDockItem) {
+        guard let deck = decks.first(where: { $0.studyDock?.taskID == item.id }) else { return }
+        let current = deck.studyDock
+        guard current?.title != item.title || current?.due != item.due || current?.subject != item.subject || current?.kind != item.kind else { return }
+        update(deck.id) { deck in
+            deck.studyDock?.title = item.title; deck.studyDock?.due = item.due
+            deck.studyDock?.subject = item.subject; deck.studyDock?.kind = item.kind
+        }
+    }
+
+    // MARK: Samples
+
+    static func samples() -> [Deck] {
+        let now = Date()
+        func deck(_ title: String, _ subject: String, _ summary: String, _ pairs: [(String, String)]) -> Deck {
+            Deck(title: title, subject: subject, summary: summary, cards: pairs.map { Card(term: $0.0, definition: $0.1) })
+        }
+        var cells = deck("Cell organelles", "Biology", "Structures inside plant and animal cells and what they do.", [
+            ("Nucleus", "Holds the cell's DNA and controls its activities"),
+            ("Mitochondria", "Releases energy from food through cellular respiration"),
+            ("Ribosome", "Builds proteins from amino acids"),
+            ("Cell membrane", "Controls what enters and leaves the cell"),
+            ("Chloroplast", "Uses sunlight to make food by photosynthesis (plant cells only)"),
+            ("Cell wall", "Rigid outer layer that supports plant cells"),
+            ("Vacuole", "Stores water, food, and waste"),
+            ("Golgi apparatus", "Packages and ships proteins"),
+            ("Endoplasmic reticulum", "Network of membranes that transports materials"),
+            ("Lysosome", "Breaks down waste and worn-out cell parts")
+        ])
+        cells.studyDock = StudyDockLink(taskID: UUID(), title: "Cell biology quiz", subject: "Biology", kind: "quiz", due: now.addingTimeInterval(86400 * 2))
+        let levels: [Mastery] = [.mastered, .mastered, .mastered, .familiar, .familiar, .learning, .learning, .learning, .new, .new]
+        for (i, level) in levels.enumerated() { cells.cards[i].progress.mastery = level; cells.cards[i].progress.lastStudied = now }
+        cells.cards[1].starred = true; cells.cards[4].starred = true
+        cells.bestMatchTime = 14.2; cells.lastStudied = now
+
+        var spanish = deck("Unit 3 vocabulary", "Spanish", "La casa y la familia.", [
+            ("la cocina", "the kitchen"), ("el dormitorio", "the bedroom"), ("el baño", "the bathroom"),
+            ("la sala", "the living room"), ("el jardín", "the garden"), ("la abuela", "the grandmother"),
+            ("el hermano", "the brother"), ("los padres", "the parents"), ("limpiar", "to clean"), ("compartir", "to share"),
+            ("la escalera", "the stairs"), ("el sótano", "the basement")
+        ])
+        spanish.studyDock = StudyDockLink(taskID: UUID(), title: "Unit 3 vocabulary", subject: "Spanish", kind: "test", due: now.addingTimeInterval(86400 * 9))
+        for i in 0..<4 { spanish.cards[i].progress.mastery = .learning }
+
+        let gatsby = deck("The Great Gatsby characters", "English", "", [
+            ("Nick Carraway", "Narrator; Gatsby's neighbor from the Midwest"),
+            ("Jay Gatsby", "Mysterious millionaire who throws lavish parties"),
+            ("Daisy Buchanan", "Nick's cousin and Gatsby's lost love"),
+            ("Tom Buchanan", "Daisy's wealthy, arrogant husband"),
+            ("Jordan Baker", "Golf champion and Daisy's friend"),
+            ("Myrtle Wilson", "Tom's mistress")
+        ])
+        let math = deck("Quadratics", "Math", "Forms and formulas.", [
+            ("Quadratic formula", "x = (−b ± √(b² − 4ac)) / 2a"),
+            ("Discriminant", "b² − 4ac"),
+            ("Vertex form", "y = a(x − h)² + k"),
+            ("Standard form", "y = ax² + bx + c"),
+            ("Axis of symmetry", "x = −b / 2a")
+        ])
+        return [cells, spanish, gatsby, math]
+    }
+
+    static func sampleHistory(_ decks: [Deck]) -> [StudyRecord] {
+        let now = Date()
+        return (0..<4).map { day in
+            StudyRecord(deckID: decks[day % decks.count].id, mode: .learn, seconds: 600, correct: 8, total: 10, finishedAt: now.addingTimeInterval(Double(-day) * 86400))
+        }
+    }
+}
