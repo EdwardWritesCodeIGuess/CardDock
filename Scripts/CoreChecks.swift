@@ -123,6 +123,19 @@ enum CoreChecks {
         let add = URLComponents(url: StudyDockBridge.addSession(id: deckID, title: "Review: A+B", subject: "Math", due: now, minutes: 20, notes: "n", deck: deckID), resolvingAgainstBaseURL: false)!
         check(add.host == "add" && add.queryItems?.first { $0.name == "title" }?.value == "Review: A+B" && add.queryItems?.first { $0.name == "minutes" }?.value == "20", "Review sessions build a StudyDock add link")
 
+        let worksheet = "Name: ________\nDate: ______\nPeriod: 3\nUnit 4 Vocabulary\n1. photosynthesis - how plants make food\n2. chlorophyll - green pigment\n3. stomata - pores on a leaf"
+        check(CardImporter.cards(inNotes: worksheet).map(\.term) == ["photosynthesis", "chlorophyll", "stomata"], "Cards from notes skip form blanks like “Name: ____”")
+        check(CardImporter.cards(inNotes: "Chapter 5 - pages 100-120\nBring a pencil.").isEmpty, "One stray match in notes isn't offered as a deck")
+        check(CardImporter.cards(inNotes: worksheet + "\n" + worksheet).count == 3, "Lines repeated on every page count once")
+        var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(identifier: "UTC")!
+        func at(_ text: String) -> Date { StudyDockBridge.date(text)! }
+        let monday = at("2026-11-16T10:00:00Z")
+        check(ReviewTime.suggest(before: at("2026-11-18T09:00:00Z"), now: monday, calendar: utc) == at("2026-11-17T16:00:00Z")
+              && ReviewTime.suggest(before: at("2026-11-17T09:00:00Z"), now: monday, calendar: utc) == at("2026-11-16T18:00:00Z")
+              && ReviewTime.suggest(before: at("2026-11-16T14:00:00Z"), now: monday.addingTimeInterval(125), calendar: utc) == at("2026-11-16T11:00:00Z")
+              && ReviewTime.suggest(before: nil, now: monday, calendar: utc) == at("2026-11-17T16:00:00Z"),
+              "Review sessions are suggested before the test")
+
         // Library
         var deckWithLink = Deck(title: "Cells", cards: cards)
         deckWithLink.studyDock = StudyDockLink(taskID: item.id, title: "Quiz", due: now.addingTimeInterval(86400 * 5))

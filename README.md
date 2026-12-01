@@ -48,7 +48,9 @@ The apps are separate downloads in separate repositories, with separate librarie
 - **Review sessions.** *Plan a Review Session…* opens StudyDock's add sheet filled in, which then goes to Reminders like any homework.
 - **Matching themes.** CardDock has the same six themes as StudyDock and follows StudyDock's theme when StudyDock opens it.
 
-How it works, URL by URL: [INTEGRATION.md](INTEGRATION.md).
+Linking decks and planning review sessions need StudyDock 2.1 or later. CardDock's Settings shows which StudyDock it found.
+
+Walkthrough, edge cases, and what happens behind each button: [HOW-IT-WORKS.md](HOW-IT-WORKS.md). The link format, URL by URL: [INTEGRATION.md](INTEGRATION.md).
 
 ### Keyboard shortcuts
 
@@ -84,7 +86,7 @@ Layout:
 - `Sources/CardDockApp`: SwiftUI screens and themes.
 - `Scripts`: the build script, behavior checks, and icon drawing (`swift Scripts/make-icon.swift <folder>.iconset && iconutil -c icns <folder>.iconset -o Resources/CardDock.icns`).
 
-To look around with sample decks that never touch your library: `open build/CardDock.app --args --demo`. To save a PNG of every screen: `open build/CardDock.app --args --demo --render-all <folder inside the app's container>`.
+To look around with sample decks that never touch your library: `open build/CardDock.app --args --demo`. To save a PNG of every screen: `open build/CardDock.app --args --demo --render-all <folder inside the app's container>`. To see what links from StudyDock do: `--demo --trace <folder>` (see [HOW-IT-WORKS.md](HOW-IT-WORKS.md#checking-it-yourself)).
 
 ### Releasing
 

@@ -72,6 +72,19 @@ public enum CardImporter {
 
     /// Picks the separator that turns the most lines into cards. Commas only win when nothing else
     /// works, because definitions are full of them.
+    /// Cards found in a StudyDock item's notes and file text. Stricter than `parse`: form blanks
+    /// such as "Name: ____" or "Period: 3" are skipped, lines repeated on every page of a file count
+    /// once, and a single match is treated as an ordinary note ("Chapter 5 - pages 100-120"), not
+    /// a list of terms.
+    public static func cards(inNotes text: String) -> [Card] {
+        var seen = Set<String>()
+        let cards = parse(text).cards.filter { card in
+            card.term.count <= 80 && [card.term, card.definition].allSatisfy { side in side.contains(where: \.isLetter) }
+                && seen.insert("\(card.term.lowercased())\u{1F}\(card.definition.lowercased())").inserted
+        }
+        return cards.count >= 2 ? cards : []
+    }
+
     public static func detect(_ chunks: [String]) -> TermSeparator {
         let candidates: [TermSeparator] = [.tab, .dash, .colon, .equals]
         var best: (TermSeparator, Int) = (.tab, 0)

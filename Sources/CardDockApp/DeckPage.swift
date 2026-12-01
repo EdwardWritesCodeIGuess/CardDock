@@ -188,7 +188,7 @@ struct StudyDockCard: View {
                     }
                     HStack(spacing: 8) {
                         Button { open(StudyDockBridge.task(link.taskID)) } label: { Label("Open in StudyDock", systemImage: "arrow.up.forward.app") }
-                        Button { app.scheduling = deck.id } label: { Label("Plan a Review Session…", systemImage: "calendar.badge.plus") }
+                        Button { if let problem = StudyDockLauncher.problem(for: "add") { app.studyDockProblem = problem } else { app.scheduling = deck.id } } label: { Label("Plan a Review Session…", systemImage: "calendar.badge.plus") }
                         Menu {
                             Button("Link to Something Else in StudyDock…") { open(StudyDockBridge.pick(deck: deck.id, name: deck.title, subject: deck.subject)) }
                             Button("Unlink", role: .destructive) { store.unlink(deck.id); app.flash("Unlinked") }
@@ -210,7 +210,7 @@ struct StudyDockCard: View {
         }
     }
 
-    private func open(_ url: URL) { if !StudyDockLauncher.open(url) { app.studyDockMissing = true } }
+    private func open(_ url: URL) { app.openInStudyDock(url) }
 
     private func plan(_ link: StudyDockLink) -> String {
         let left = deck.cards.count - deck.count(.mastered)

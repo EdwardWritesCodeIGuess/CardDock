@@ -68,4 +68,17 @@ final class CardDockTests: XCTestCase {
         XCTAssertEqual(source, "a - b")
         XCTAssertNil(StudyDockBridge.parse(URL(string: "carddock://study")!))
     }
+
+    func testCardsFromStudyDockNotes() {
+        let notes = "Name: ____\nPeriod: 3\nla cocina - the kitchen\nel baño - the bathroom\nla cocina - the kitchen"
+        XCTAssertEqual(CardImporter.cards(inNotes: notes).map(\.term), ["la cocina", "el baño"])
+        XCTAssertTrue(CardImporter.cards(inNotes: "Chapter 5 - pages 100-120").isEmpty)
+    }
+
+    func testReviewTimeComesBeforeTheTest() throws {
+        var utc = Calendar(identifier: .gregorian); utc.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let now = try XCTUnwrap(StudyDockBridge.date("2026-11-16T10:00:00Z"))
+        let test = try XCTUnwrap(StudyDockBridge.date("2026-11-17T09:00:00Z"))
+        XCTAssertEqual(ReviewTime.suggest(before: test, now: now, calendar: utc), StudyDockBridge.date("2026-11-16T18:00:00Z"))
+    }
 }

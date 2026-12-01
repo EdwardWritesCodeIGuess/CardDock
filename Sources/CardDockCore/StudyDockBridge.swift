@@ -28,6 +28,9 @@ public enum CardDockRequest: Equatable, Sendable {
 public enum StudyDockBridge {
     public static let scheme = "carddock"
     public static let studyDockScheme = "studydock"
+    /// The contract version `add` and `pick` need. StudyDock declares the version it understands as
+    /// `CardDockLinkVersion` in its Info.plist; StudyDock 2.0 has none and ignores those links.
+    public static let linkVersion = 1
     /// Longest text accepted from a link. Anything past it is ignored.
     public static let sourceLimit = 40_000
 
@@ -100,5 +103,25 @@ public enum StudyDockBridge {
         if let date = formatter.date(from: text) { return date }
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.date(from: text)
+    }
+}
+
+/// When "Plan a Review Session" suggests studying.
+public enum ReviewTime {
+    /// Tomorrow at 4 PM, or 6 PM the evening before the test when that comes sooner. When the test
+    /// is sooner than both, the next half hour at least 30 minutes from now.
+    public static func suggest(before test: Date?, now: Date = Date(), calendar: Calendar = .current) -> Date {
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
+        var pick = calendar.date(bySettingHour: 16, minute: 0, second: 0, of: tomorrow) ?? tomorrow
+        guard let test, test > now else { return pick }
+        if let eve = calendar.date(byAdding: .day, value: -1, to: test),
+           let evening = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: eve), evening > now, evening < pick { pick = evening }
+        if pick >= test {
+            let soon = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: now.addingTimeInterval(30 * 60))
+            let start = calendar.date(from: soon) ?? now
+            let rounded = calendar.date(byAdding: .minute, value: (30 - (soon.minute ?? 0) % 30) % 30, to: start) ?? start
+            pick = rounded < test ? rounded : now
+        }
+        return pick
     }
 }

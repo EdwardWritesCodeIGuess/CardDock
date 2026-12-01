@@ -38,10 +38,42 @@ final class AppState: ObservableObject {
     @Published var scheduling: UUID?
     @Published var query = ""
     @Published var toast: String?
-    @Published var studyDockMissing = false
+    @Published var studyDockProblem: StudyDockProblem?
+    /// A link that arrived while you were editing a deck. It opens when you finish.
+    var waiting: (@MainActor () -> Void)?
     private var toastRun = 0
 
-    func open(_ deck: UUID, mode: StudyMode? = nil) { deckID = deck; self.mode = mode }
+    /// Shows what a link from StudyDock asked for. The offer and scheduling sheets are closed first;
+    /// a deck you're editing is never thrown away: the link waits until you save or cancel.
+    /// `closedAlert` says the caller just dismissed an alert, which also needs a moment to go away.
+    func receive(closedAlert: Bool = false, _ show: @escaping @MainActor () -> Void) {
+        if editing != nil { waiting = show; return }
+        let covered = closedAlert || studyDockProblem != nil || offer != nil || scheduling != nil
+        offer = nil; scheduling = nil; studyDockProblem = nil
+        if covered {
+            // Let the old sheet finish closing; a window shows one sheet at a time.
+            Task { try? await Task.sleep(for: .milliseconds(450)); show() }
+        } else { show() }
+    }
+
+    /// Called when the deck editor closes.
+    func resumeWaiting() {
+        guard editing == nil, let next = waiting else { return }
+        waiting = nil
+        Task { try? await Task.sleep(for: .milliseconds(450)); next() }
+    }
+
+    /// Sends a link to StudyDock, or explains why it can't.
+    @discardableResult
+    func openInStudyDock(_ url: URL) -> Bool {
+        if let problem = StudyDockLauncher.open(url) { studyDockProblem = problem; return false }
+        return true
+    }
+
+    func open(_ deck: UUID, mode: StudyMode? = nil) {
+        if section == .settings { section = .all }   // Back from the deck shouldn't lead to Settings.
+        deckID = deck; self.mode = mode
+    }
     func newDeck(importing: Bool = false, subject: String = "") {
         editing = EditRequest(deck: Deck(title: "", subject: subject, cards: importing ? [] : [Card(term: "", definition: ""), Card(term: "", definition: "")]), isNew: true, startWithImport: importing)
     }

@@ -8,7 +8,7 @@ struct StudyDockOfferView: View {
     @EnvironmentObject private var app: AppState
     @Environment(\.dismiss) private var dismiss
 
-    private var found: [Card] { offer.source.map { CardImporter.parse($0).cards } ?? [] }
+    private var found: [Card] { offer.source.map(CardImporter.cards(inNotes:)) ?? [] }
     private var candidates: [Deck] {
         let subject = offer.item.subject
         return store.decks.sorted { a, b in
@@ -131,14 +131,8 @@ struct ScheduleSessionView: View {
         .onAppear { date = suggestion() }
     }
 
-    /// Tomorrow at 4 PM, or the evening before the test when that comes first.
     private func suggestion() -> Date {
-        let calendar = Calendar.current
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-        var pick = calendar.date(bySettingHour: 16, minute: 0, second: 0, of: tomorrow) ?? tomorrow
-        if let due = store.deck(deckID)?.testDate, let eve = calendar.date(byAdding: .day, value: -1, to: due),
-           let evening = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: eve), evening > Date(), evening < pick { pick = evening }
-        return pick
+        ReviewTime.suggest(before: store.deck(deckID)?.testDate)
     }
 
     private func send(_ deck: Deck) {
@@ -148,10 +142,13 @@ struct ScheduleSessionView: View {
             ? "Study “\(deck.title)” in CardDock: Learn the \(left) \(left == 1 ? "card" : "cards") not mastered yet, then take a short Test."
             : "Study “\(deck.title)” in CardDock: take a short Test to stay sharp."
         let url = StudyDockBridge.addSession(id: id, title: "Review: \(deck.title)", subject: deck.subject, due: date, minutes: minutes, notes: notes, deck: deck.id)
-        if StudyDockLauncher.open(url) {
+        if let problem = StudyDockLauncher.open(url) {
+            dismiss()
+            Task { try? await Task.sleep(for: .milliseconds(450)); app.studyDockProblem = problem }
+        } else {
             store.addSession(deck.id, id)
             dismiss()
-        } else { app.studyDockMissing = true }
+        }
     }
 }
 
@@ -192,13 +189,20 @@ struct SettingsPage: View {
                 DockCard {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel("StudyDock")
+                        let installed = StudyDockLauncher.isInstalled
+                        let current = StudyDockLauncher.linkVersion >= StudyDockBridge.linkVersion
                         HStack(spacing: 8) {
-                            Image(systemName: StudyDockLauncher.isInstalled ? "checkmark.circle.fill" : "xmark.circle").foregroundStyle(StudyDockLauncher.isInstalled ? DockStyle.good : DockStyle.muted)
-                            Text(StudyDockLauncher.isInstalled ? "StudyDock is installed" : "StudyDock isn't installed").font(.subheadline.weight(.medium))
+                            Image(systemName: !installed ? "xmark.circle" : current ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(!installed ? DockStyle.muted : current ? DockStyle.good : DockStyle.warning)
+                            Text(!installed ? "StudyDock isn't installed" : current ? "StudyDock \(StudyDockLauncher.version) is installed" : "StudyDock \(StudyDockLauncher.version) needs an update")
+                                .font(.subheadline.weight(.medium))
                         }
                         Hint("The apps are separate and keep separate libraries. They pass links back and forth: Study Flashcards in StudyDock opens the right deck here; Link to StudyDock and Plan a Review Session here open StudyDock, where you confirm before anything is saved.")
-                        if !StudyDockLauncher.isInstalled {
-                            Button("Get StudyDock") { NSWorkspace.shared.open(StudyDockLauncher.downloadPage) }.buttonStyle(SecondaryButtonStyle())
+                        if installed && !current {
+                            Hint("This StudyDock is from before CardDock. It can open items, but linking decks and adding review sessions need StudyDock 2.1 or later.")
+                        }
+                        if !installed || !current {
+                            Button(installed ? "Update StudyDock" : "Get StudyDock") { NSWorkspace.shared.open(StudyDockLauncher.downloadPage) }.buttonStyle(SecondaryButtonStyle())
                         }
                     }
                 }

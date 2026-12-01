@@ -15,7 +15,7 @@ struct MainWindow: View {
                 DockStyle.paper.ignoresSafeArea()
                 if let deck = store.deck(app.deckID) {
                     if let mode = app.mode { StudyHost(deck: deck, mode: mode).id("\(deck.id)-\(mode)") }
-                    else { DeckPage(deckID: deck.id) }
+                    else { DeckPage(deckID: deck.id).id(deck.id) }   // Each deck starts at the top with its own filters.
                 } else if app.section == .settings { SettingsPage() }
                 else { LibraryPage() }
                 if let toast = app.toast {
@@ -48,11 +48,12 @@ struct MainWindow: View {
         .alert("CardDock", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
             Button("OK", role: .cancel) { store.message = nil }
         } message: { Text(store.message ?? "") }
-        .alert("StudyDock isn’t installed", isPresented: $app.studyDockMissing) {
+        .alert(app.studyDockProblem.map(problemTitle) ?? "", isPresented: Binding(get: { app.studyDockProblem != nil }, set: { if !$0 { app.studyDockProblem = nil } }), presenting: app.studyDockProblem) { _ in
             Button("Get StudyDock") { NSWorkspace.shared.open(StudyDockLauncher.downloadPage) }
             Button("Not Now", role: .cancel) {}
-        } message: { Text("StudyDock is the free schoolwork planner CardDock works with. Install it to link decks to your quizzes and tests.") }
+        } message: { problem in Text(problemMessage(problem)) }
         .onOpenURL(perform: handle)
+        .onChange(of: app.editing == nil) { _, _ in app.resumeWaiting() }
         .onChange(of: app.query) { _, query in
             if !query.isEmpty { app.mode = nil; app.deckID = nil; if app.section == .settings { app.section = .all } }
         }
@@ -60,21 +61,45 @@ struct MainWindow: View {
     }
 
     private func handle(_ url: URL) {
+        if Preview.debug(url, app: app, store: store) { return }
+        defer { Preview.trace(url, store: store, app: app) }
         guard let request = StudyDockBridge.parse(url) else { return }
+        // A new link replaces an old notice, so the notice can't hold the link's sheet back.
+        let alerting = store.message != nil
+        func receive(_ show: @escaping @MainActor () -> Void) {
+            if alerting && app.editing == nil { store.message = nil }
+            app.receive(closedAlert: alerting, show)
+        }
+        let gone = "That deck is no longer in CardDock."
         switch request {
         case .openDeck(let id):
-            if store.deck(id) != nil { app.open(id) } else { store.message = "That deck is no longer in CardDock." }
+            if store.deck(id) != nil { receive { app.open(id) } } else { receive { store.message = gone } }
         case .study(let item, let source, let theme):
             adopt(theme)
             store.refresh(from: item)
-            if let deck = store.deck(forTask: item.id) { app.open(deck.id) }
-            else { app.offer = StudyDockOffer(item: item, source: source) }
+            if let deck = store.deck(forTask: item.id) { receive { app.open(deck.id) } }
+            else { receive { app.offer = StudyDockOffer(item: item, source: source) } }
         case .link(let deckID, let item, let theme):
             adopt(theme)
-            guard store.deck(deckID) != nil else { store.message = "That deck is no longer in CardDock."; return }
+            guard store.deck(deckID) != nil else { receive { store.message = gone }; return }
+            let previous = store.deck(forTask: item.id).flatMap { $0.id == deckID || $0.studyDock?.taskID != item.id ? nil : $0 }
             store.link(deckID, to: item)
-            app.open(deckID)
-            app.flash("Linked to “\(item.title)”")
+            receive { app.open(deckID) }
+            app.flash(previous.map { "Linked to “\(item.title)” instead of “\($0.title)”" } ?? "Linked to “\(item.title)”")
+        }
+    }
+
+    private func problemTitle(_ problem: StudyDockProblem) -> String {
+        if case .missing = problem { return "StudyDock isn’t installed" }
+        return "StudyDock needs an update"
+    }
+
+    private func problemMessage(_ problem: StudyDockProblem) -> String {
+        switch problem {
+        case .missing:
+            return "StudyDock is the free schoolwork planner CardDock works with. Install it to link decks to your quizzes and tests."
+        case .outdated(let version):
+            return "Your StudyDock\(version.isEmpty ? "" : " (\(version))") is from before CardDock, so it can open items but can't link decks or add review sessions. Update to StudyDock 2.1 or later."
         }
     }
 
@@ -113,6 +138,60 @@ enum Preview {
 }
 
 extension Preview {
+    // MARK: Link tracing
+
+    /// `--demo --trace <folder>`: after each link arrives, saves a picture of every open window and
+    /// writes a line to trace.log. Used to check the StudyDock links end to end without clicking.
+    static var traceFolder: URL? {
+        guard ProcessInfo.processInfo.arguments.contains("--demo"), let path = value("--trace") else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+    private static var traced = 0
+
+    /// Trace mode only: `carddock://debug/snap` takes pictures, `debug/cancel` closes sheets as
+    /// Cancel would, and `debug/send?url=…` sends a link to StudyDock the way the buttons do.
+    static func debug(_ url: URL, app: AppState, store: DeckStore) -> Bool {
+        guard traceFolder != nil, url.host == "debug" else { return false }
+        switch url.lastPathComponent {
+        case "cancel": app.editing = nil; app.offer = nil; app.scheduling = nil
+        case "send":
+            if let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value,
+               let link = URL(string: text) { app.openInStudyDock(link) }
+        default: break
+        }
+        trace(url, store: store, app: app)
+        return true
+    }
+
+    static func trace(_ url: URL, store: DeckStore, app: AppState? = nil) {
+        guard let folder = traceFolder else { return }
+        traced += 1
+        let name = String(format: "%02d-%@", traced, url.host ?? "link")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var lines: [String] = []
+            let windows = NSApp.windows.filter { $0.isVisible && $0.frame.width > 300 }
+            for (index, window) in windows.enumerated() {
+                let kind = window.sheetParent != nil ? "sheet" : "window"
+                lines.append("\(kind) \(Int(window.frame.width))x\(Int(window.frame.height)) key=\(window.isKeyWindow)")
+                guard let view = window.contentView?.superview ?? window.contentView,
+                      let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                try? bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name)-\(index)-\(kind).png"))
+            }
+            let studyDock = "studydock=\(StudyDockLauncher.isInstalled ? StudyDockLauncher.version : "none")/v\(StudyDockLauncher.linkVersion)"
+                + " problem=\(app?.studyDockProblem?.id ?? "-") front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")"
+            let line = "\(name) active=\(NSApp.isActive) \(studyDock) \(windows.isEmpty ? "no windows" : lines.joined(separator: "; ")) <- \(url.absoluteString.prefix(140)) (\(url.absoluteString.count) chars)\n"
+            let state = store.decks.map { deck in
+                "\(deck.id.uuidString) \(deck.title) | studydock=\(deck.studyDock.map { "\($0.taskID.uuidString) \($0.title) \($0.kind) due=\($0.due.map(StudyDockBridge.stamp) ?? "-") sessions=\($0.sessionIDs.count)" } ?? "none")"
+            }.joined(separator: "\n")
+            try? Data((state + "\n").utf8).write(to: folder.appendingPathComponent("state.txt"))
+            let log = folder.appendingPathComponent("trace.log")
+            if let handle = try? FileHandle(forWritingTo: log) { handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close() }
+            else { try? Data(line.utf8).write(to: log) }
+        }
+    }
+
     static let pages = ["all", "deck", "flashcards", "learn", "test", "match", "editor", "import", "offer", "schedule", "studydock", "settings"]
 
     static func configure(_ page: String?, app: AppState, store: DeckStore) {
@@ -306,8 +385,8 @@ struct StudyDockIntro: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Works with StudyDock").font(.headline)
                     Hint("Choose Study Flashcards on any StudyDock item to open its deck here, or to make one from the item's notes and files. A linked deck shows a countdown to the quiz and how many cards to study each day.")
-                    if !StudyDockLauncher.isInstalled {
-                        Button("Get StudyDock") { NSWorkspace.shared.open(StudyDockLauncher.downloadPage) }.buttonStyle(SecondaryButtonStyle()).padding(.top, 4)
+                    if !StudyDockLauncher.isInstalled || StudyDockLauncher.linkVersion < StudyDockBridge.linkVersion {
+                        Button(StudyDockLauncher.isInstalled ? "Update StudyDock" : "Get StudyDock") { NSWorkspace.shared.open(StudyDockLauncher.downloadPage) }.buttonStyle(SecondaryButtonStyle()).padding(.top, 4)
                     }
                 }
             }
