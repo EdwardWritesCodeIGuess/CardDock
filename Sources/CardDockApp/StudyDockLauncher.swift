@@ -13,7 +13,7 @@ enum StudyDockProblem: Identifiable {
 /// own library. See INTEGRATION.md for the full contract.
 @MainActor
 enum StudyDockLauncher {
-    static let downloadPage = URL(string: "https://github.com/EdwardWritesCodeIGuess/StudyDock2")!
+    static let downloadPage = URL(string: "https://github.com/EdwardWritesCodeIGuess/StudyDock")!
 
     static var app: URL? { NSWorkspace.shared.urlForApplication(toOpen: URL(string: "studydock://")!) }
     static var isInstalled: Bool { app != nil }

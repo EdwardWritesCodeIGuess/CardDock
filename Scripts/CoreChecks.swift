@@ -136,6 +136,45 @@ enum CoreChecks {
               && ReviewTime.suggest(before: nil, now: monday, calendar: utc) == at("2026-11-17T16:00:00Z"),
               "Review sessions are suggested before the test")
 
+        // Spell
+        check(Spelling.isExact("La Cocina!", answer: "la cocina") && !Spelling.isExact("la cosina", answer: "la cocina")
+              && !Spelling.isExact("el bano", answer: "el baño") && Spelling.isExact("large", answer: "big; large"),
+              "Spelling ignores case and punctuation but not letters or accents")
+        check(Spelling.target("big; large (adj.)") == "big", "Spell asks for the first alternative, without notes")
+        let marks = Spelling.compare("cosina", to: "cocina")
+        check(marks.contains(.missed("c")) && marks.contains(.extra("s")) && marks.filter { if case .right = $0 { return true } else { return false } }.count == 5,
+              "Misspellings are marked letter by letter")
+        let spellCards = [Card(term: "la cocina", definition: "the kitchen"), Card(term: "el baño", definition: "the bathroom")]
+        var spell = SpellSession(cards: spellCards, spell: .term, seed: 3)
+        let firstWord = spell.target!
+        check(spell.answer("nope") != .correct && spell.target != firstWord && spell.missed.count == 1, "A misspelled card goes to the back")
+        _ = spell.answer(spell.target!); _ = spell.answer(spell.target!)
+        check(spell.isFinished && spell.firstTry == 1 && spell.spelled.count == 2, "Spell finishes when every card is spelled once")
+
+        // Drop
+        var drop = DropGame(cards: spellCards + [Card(term: "la sala", definition: "the living room")], answerWith: .term, seed: 9)
+        _ = drop.tick(0.016)
+        check(drop.drops.count == 1 && drop.submit("not it").isEmpty, "A drop falls, and a wrong answer clears nothing")
+        let falling = drop.drops[0]
+        check(drop.submit(falling.answer).first.map { if case .cleared(_, let points) = $0 { return points >= 10 } else { return false } } == true
+              && drop.score >= 10 && drop.drops.isEmpty, "Typing the answer clears the card and scores")
+        for _ in 0..<4 { _ = drop.tick(0.016); _ = drop.submit(drop.drops[0].answer) }
+        check(drop.level == 2 && drop.cleared == 5, "Every five cleared cards is a new level")
+        var events: [DropGame.Event] = []
+        for _ in 0..<2000 where !drop.isOver { events += drop.tick(0.25) }
+        check(drop.isOver && events.filter { if case .landed = $0 { return true } else { return false } }.count == DropGame.lives
+              && events.last == .over && drop.drops.isEmpty && !drop.missed.isEmpty, "Three landings end the game")
+
+        // Today's cards
+        var today = Deck(title: "Vocab", cards: (0..<10).map { Card(term: "t\($0)", definition: "d\($0)") })
+        today.studyDock = StudyDockLink(taskID: UUID(), title: "Quiz", due: now.addingTimeInterval(86400 * 5))
+        today.cards[0].progress.mastery = .familiar
+        today.cards[1].progress.mastery = .mastered; today.cards[1].progress.nextReview = now.addingTimeInterval(-60)
+        let todays = today.todaysCards(now: now)
+        check(todays.count == 3 && todays.prefix(2).allSatisfy { $0.progress.mastery == .new } && todays.last?.id == today.cards[1].id,
+              "Today's cards are the daily goal's weakest cards plus due reviews")
+        check(Deck(title: "No link", cards: today.cards).todaysCards(now: now).isEmpty, "Decks without a StudyDock date have no daily share")
+
         // Library
         var deckWithLink = Deck(title: "Cells", cards: cards)
         deckWithLink.studyDock = StudyDockLink(taskID: item.id, title: "Quiz", due: now.addingTimeInterval(86400 * 5))

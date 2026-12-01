@@ -192,7 +192,7 @@ extension Preview {
         }
     }
 
-    static let pages = ["all", "deck", "flashcards", "learn", "test", "match", "editor", "import", "offer", "schedule", "studydock", "settings"]
+    static let pages = ["all", "deck", "flashcards", "learn", "test", "match", "spell", "spell-miss", "drop", "drop-play", "editor", "import", "offer", "schedule", "studydock", "settings"]
 
     static func configure(_ page: String?, app: AppState, store: DeckStore) {
         let first = store.decks.first
@@ -206,6 +206,8 @@ extension Preview {
             app.offer = StudyDockOffer(item: StudyDockItem(id: UUID(), title: "Chapter 5 quiz", subject: "History", kind: "quiz", due: Date().addingTimeInterval(86400 * 3)),
                                        source: "Study these terms:\n- Magna Carta - 1215 charter limiting the king's power\n- Feudalism: land-for-service system\n- Black Death — plague pandemic of 1347–1351\nBring a pencil.")
         case "schedule": app.deckID = first?.id; app.scheduling = first?.id
+        case "spell-miss": app.deckID = store.decks.dropFirst().first?.id; app.mode = .spell; app.previewPlay = true
+        case "drop-play": app.deckID = store.decks.dropFirst().first?.id; app.mode = .drop; app.previewPlay = true
         case let name?:
             if let mode = StudyMode(rawValue: name) { app.deckID = first?.id; app.mode = mode }
         default: break
@@ -215,7 +217,9 @@ extension Preview {
     /// `--demo --render-all <folder>` draws every page into off-screen windows and saves a PNG of
     /// each, without needing SwiftUI to open a window. Used to check the UI from scripts.
     static func renderAll(into folder: String) {
-        var remaining = pages
+        Speaker.muted = true
+        // `--pages drop,learn` draws just those.
+        var remaining = value("--pages").map { $0.split(separator: ",").map(String.init) } ?? pages
         var keep: [NSWindow] = []
         func next() {
             guard !remaining.isEmpty else { NSApp.terminate(nil); return }
@@ -423,7 +427,7 @@ struct DeckTile: View {
         .onHover { hovered = $0 }
         .contextMenu {
             ForEach(StudyMode.allCases) { mode in
-                Button { app.open(deck.id, mode: mode) } label: { Label(mode.title, systemImage: mode.symbol) }.disabled(deck.cards.count < (mode == .match ? 2 : 1))
+                Button { app.open(deck.id, mode: mode) } label: { Label(mode.title, systemImage: mode.symbol) }.disabled(deck.cards.count < mode.minimumCards)
             }
             Divider()
             Button { app.editing = EditRequest(deck: deck, isNew: false) } label: { Label("Edit…", systemImage: "pencil") }

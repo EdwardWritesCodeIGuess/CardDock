@@ -39,6 +39,10 @@ final class AppState: ObservableObject {
     @Published var query = ""
     @Published var toast: String?
     @Published var studyDockProblem: StudyDockProblem?
+    /// Set by "Study today's cards": Learn starts with only today's goal.
+    @Published var learnToday = false
+    /// Sample mode only: start the game, or show a misspelling, so screenshots show a mode in use.
+    var previewPlay = false
     /// A link that arrived while you were editing a deck. It opens when you finish.
     var waiting: (@MainActor () -> Void)?
     private var toastRun = 0
@@ -161,7 +165,7 @@ struct AppCommands: Commands {
             ForEach(Array(StudyMode.allCases.enumerated()), id: \.element) { index, mode in
                 Button(mode.title) { show(); app.mode = mode }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])
-                    .disabled(deck.map { $0.cards.count < (mode == .match ? 2 : 1) } ?? true)
+                    .disabled(deck.map { $0.cards.count < mode.minimumCards } ?? true)
             }
             Divider()
             Button("Edit Deck…") { if let deck { app.editing = EditRequest(deck: deck, isNew: false) } }

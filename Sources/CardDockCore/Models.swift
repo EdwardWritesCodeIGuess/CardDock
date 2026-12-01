@@ -102,6 +102,7 @@ public struct Deck: Codable, Identifiable, Equatable, Sendable {
     public var updatedAt: Date
     public var lastStudied: Date?
     public var bestMatchTime: Double?
+    public var bestDropScore: Int?
     public var studySeconds: Int
 
     public init(id: UUID = UUID(), title: String, subject: String = "", summary: String = "", cards: [Card] = [], studyDock: StudyDockLink? = nil, now: Date = Date()) {
@@ -126,7 +127,7 @@ public struct Deck: Codable, Identifiable, Equatable, Sendable {
 }
 
 public enum StudyMode: String, Codable, CaseIterable, Identifiable, Sendable {
-    case flashcards, learn, test, match
+    case flashcards, learn, test, match, spell, drop
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var symbol: String {
@@ -135,14 +136,20 @@ public enum StudyMode: String, Codable, CaseIterable, Identifiable, Sendable {
         case .learn: return "brain.head.profile"
         case .test: return "doc.text.magnifyingglass"
         case .match: return "square.grid.3x2"
+        case .spell: return "character.cursor.ibeam"
+        case .drop: return "arrow.down.to.line.compact"
         }
     }
+    /// Match needs two cards to pair; every other mode works with one.
+    public var minimumCards: Int { self == .match ? 2 : 1 }
     public var blurb: String {
         switch self {
         case .flashcards: return "Flip through cards and sort the ones you know."
         case .learn: return "Multiple choice first, then type answers until each card sticks."
         case .test: return "A graded practice test built from your cards."
         case .match: return "Race the clock to pair every term with its definition."
+        case .spell: return "Hear each answer read aloud and type it, letter for letter."
+        case .drop: return "Type each answer before its card hits the bottom. It speeds up as you go."
         }
     }
 }

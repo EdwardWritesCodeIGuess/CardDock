@@ -71,9 +71,9 @@ struct DeckPage: View {
     }
 
     private func modes(_ deck: Deck) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
             ForEach(Array(StudyMode.allCases.enumerated()), id: \.element) { index, mode in
-                let ready = deck.cards.count >= (mode == .match ? 2 : 1)
+                let ready = deck.cards.count >= mode.minimumCards
                 Button { app.mode = mode } label: {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -89,7 +89,7 @@ struct DeckPage: View {
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(DockStyle.line, lineWidth: 0.8))
                 }
                 .buttonStyle(ResponsiveButtonStyle(radius: 16)).disabled(!ready)
-                .help(ready ? mode.blurb : "Add \(mode == .match ? "at least two cards" : "a card") first")
+                .help(ready ? mode.blurb : "Add \(mode.minimumCards == 2 ? "at least two cards" : "a card") first")
             }
         }
     }
@@ -97,6 +97,7 @@ struct DeckPage: View {
     private func detail(_ mode: StudyMode, _ deck: Deck) -> String {
         switch mode {
         case .match: return deck.bestMatchTime.map { "\(mode.blurb) Best: \(String(format: "%.1f", $0)) s" } ?? mode.blurb
+        case .drop: return deck.bestDropScore.map { "\(mode.blurb) Best: \($0)" } ?? mode.blurb
         case .learn:
             let due = deck.dueCards().count
             return due == 0 ? "Everything is mastered. Learn again to keep it fresh." : "\(due) \(due == 1 ? "card" : "cards") to learn or review. \(mode.blurb)"
@@ -182,6 +183,17 @@ struct StudyDockCard: View {
                             Text([link.kindTitle, link.subject, link.due.map { DueText.string($0) }].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                                 .font(.caption).foregroundStyle(DockStyle.muted)
                             Text(plan(link)).font(.subheadline).padding(.top, 4)
+                            let today = deck.todaysCards()
+                            if !today.isEmpty {
+                                let reviews = today.filter { $0.progress.mastery == .mastered }.count
+                                let learn = today.count - reviews
+                                Button { app.learnToday = true; app.open(deck.id, mode: .learn) } label: {
+                                    Label(reviews == 0 ? "Study today's \(learn) \(learn == 1 ? "card" : "cards")"
+                                          : learn == 0 ? "Review today's \(reviews) \(reviews == 1 ? "card" : "cards")"
+                                          : "Today: \(learn) to learn, \(reviews) to review", systemImage: "sun.max")
+                                }.buttonStyle(PrimaryButtonStyle()).padding(.top, 4)
+                                .help("Learn just today's share: the weakest cards, plus mastered cards due for a review before the test")
+                            }
                         }
                         Spacer()
                         if let due = link.due, due > Date() { Countdown(date: due) }

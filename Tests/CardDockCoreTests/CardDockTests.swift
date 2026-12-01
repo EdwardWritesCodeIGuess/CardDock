@@ -81,4 +81,24 @@ final class CardDockTests: XCTestCase {
         let test = try XCTUnwrap(StudyDockBridge.date("2026-11-17T09:00:00Z"))
         XCTAssertEqual(ReviewTime.suggest(before: test, now: now, calendar: utc), StudyDockBridge.date("2026-11-16T18:00:00Z"))
     }
+    func testSpellIsStrictAboutLetters() {
+        XCTAssertTrue(Spelling.isExact("El Baño", answer: "el baño"))
+        XCTAssertFalse(Spelling.isExact("el bano", answer: "el baño"))
+        var session = SpellSession(cards: [Card(term: "la sala", definition: "the living room")], seed: 1)
+        XCTAssertNotEqual(session.answer("la salla"), .correct)
+        XCTAssertFalse(session.isFinished)
+        XCTAssertEqual(session.answer("la sala"), .correct)
+        XCTAssertTrue(session.isFinished)
+    }
+
+    func testDropClearsAndEnds() {
+        var game = DropGame(cards: [Card(term: "uno", definition: "one"), Card(term: "dos", definition: "two")], answerWith: .term, seed: 4)
+        _ = game.tick(0.02)
+        guard let drop = game.drops.first else { return XCTFail("A card should be falling") }
+        XCTAssertFalse(game.submit(drop.answer).isEmpty)
+        var guardrail = 0
+        while !game.isOver && guardrail < 5000 { _ = game.tick(0.25); guardrail += 1 }
+        XCTAssertTrue(game.isOver)
+        XCTAssertEqual(game.lives, 0)
+    }
 }

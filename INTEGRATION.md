@@ -1,6 +1,6 @@
 # How CardDock and StudyDock talk to each other
 
-CardDock and [StudyDock](https://github.com/EdwardWritesCodeIGuess/StudyDock2) are separate apps in separate repositories. Each is sandboxed and keeps its own library. They never read each other's files. They only open each other's URLs, and anything that would save something in StudyDock opens a sheet you confirm first.
+CardDock and [StudyDock](https://github.com/EdwardWritesCodeIGuess/StudyDock) are separate apps in separate repositories. Each is sandboxed and keeps its own library. They never read each other's files. They only open each other's URLs, and anything that would save something in StudyDock opens a sheet you confirm first.
 
 Either app works fine without the other. When the other one isn't installed, the buttons that need it offer a link to download it.
 

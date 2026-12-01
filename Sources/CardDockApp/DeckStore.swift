@@ -137,6 +137,15 @@ final class DeckStore: ObservableObject {
         return record
     }
 
+    /// Returns true when the score beats the deck's best.
+    @discardableResult
+    func dropFinished(_ deckID: UUID, score: Int) -> Bool {
+        guard let deck = deck(deckID), score > 0 else { return false }
+        let record = deck.bestDropScore.map { score > $0 } ?? true
+        if record { update(deckID) { $0.bestDropScore = score } }
+        return record
+    }
+
     // MARK: StudyDock
 
     func link(_ deckID: UUID, to item: StudyDockItem) {
@@ -192,9 +201,12 @@ final class DeckStore: ObservableObject {
         ])
         cells.studyDock = StudyDockLink(taskID: UUID(), title: "Cell biology quiz", subject: "Biology", kind: "quiz", due: now.addingTimeInterval(86400 * 2))
         let levels: [Mastery] = [.mastered, .mastered, .mastered, .familiar, .familiar, .learning, .learning, .learning, .new, .new]
-        for (i, level) in levels.enumerated() { cells.cards[i].progress.mastery = level; cells.cards[i].progress.lastStudied = now }
+        for (i, level) in levels.enumerated() {
+            cells.cards[i].progress.mastery = level; cells.cards[i].progress.lastStudied = now
+            if level == .mastered { cells.cards[i].progress.nextReview = now.addingTimeInterval(86400) }
+        }
         cells.cards[1].starred = true; cells.cards[4].starred = true
-        cells.bestMatchTime = 14.2; cells.lastStudied = now
+        cells.bestMatchTime = 14.2; cells.bestDropScore = 340; cells.lastStudied = now
 
         var spanish = deck("Unit 3 vocabulary", "Spanish", "La casa y la familia.", [
             ("la cocina", "the kitchen"), ("el dormitorio", "the bedroom"), ("el baño", "the bathroom"),

@@ -1,6 +1,6 @@
 # CardDock
 
-A native Mac flashcard app. Make decks of terms and definitions, then study them four ways: flip through flashcards, learn them in adaptive rounds, take a graded practice test, or race the clock in Match. It works with [StudyDock](https://github.com/EdwardWritesCodeIGuess/StudyDock2): open any quiz or test there and choose **Study Flashcards**.
+A native Mac flashcard app. Make decks of terms and definitions, then study them six ways: flip through flashcards, learn them in adaptive rounds, take a graded practice test, race the clock in Match, spell what you hear, or type fast enough to stop falling cards in Drop. It works with [StudyDock](https://github.com/EdwardWritesCodeIGuess/StudyDock): open any quiz or test there and choose **Study Flashcards**.
 
 ## Install
 
@@ -24,6 +24,8 @@ That downloads CardDock, puts it in Applications, and opens it.
 | **Learn** | Rounds of seven cards. Each card is asked as multiple choice first, then you type it. A miss comes back later in the same round. Starts with your weakest cards. |
 | **Test** | Pick how many questions and which kinds: true/false, multiple choice, written, matching. It's graded at the end, with the right answer shown under each miss. |
 | **Match** | Pair six terms with their definitions as fast as you can. A wrong pair adds a second. Your best time is saved per deck. |
+| **Spell** | Each answer is read aloud in its own language (with a slower option), with the other side shown as a hint. Type what you hear. Here every letter and accent counts: a miss shows the answer letter by letter with your mistakes marked, you type it correctly once, and the card comes back at the end. |
+| **Drop** | A typing game. Cards fall from the top, and you type each answer before it lands. An exact answer clears a card the moment you finish typing; Return accepts a small typo. Every five cards the level goes up and cards fall faster. Three landings end the game, and you see the answers you missed. Best score saved per deck. |
 
 **Typed answers are graded leniently.** Capitals, punctuation, extra spaces, leading articles ("the", "el", "la"…), and anything in parentheses are ignored. Answers with alternatives ("big; large") accept either one. A missing accent or a one-letter typo in a long word counts as right, with a note. If the grader still gets it wrong, click **I was right**.
 
@@ -44,7 +46,7 @@ The apps are separate downloads in separate repositories, with separate librarie
 
 - **StudyDock → CardDock.** *Study Flashcards* on any item opens its deck, or offers to make one.
 - **Link a deck.** *Link to StudyDock…* on a deck lets you pick the quiz or test it's for in StudyDock.
-- **Countdown and daily goal.** A linked deck shows the date, days left, and how many cards to study each day to master the whole deck in time.
+- **Countdown and daily goal.** A linked deck shows the date, days left, and how many cards to study each day to master the whole deck in time. **Study today's cards** runs Learn on just that day's share: the weakest cards, plus mastered ones due for a review before the test.
 - **Review sessions.** *Plan a Review Session…* opens StudyDock's add sheet filled in, which then goes to Reminders like any homework.
 - **Matching themes.** CardDock has the same six themes as StudyDock and follows StudyDock's theme when StudyDock opens it.
 
@@ -58,11 +60,13 @@ Walkthrough, edge cases, and what happens behind each button: [HOW-IT-WORKS.md](
 |---|---|
 | ⌘N / ⇧⌘I | New deck / new deck from pasted text |
 | ⌘E | Edit the open deck |
-| ⌥⌘1 – ⌥⌘4 | Flashcards, Learn, Test, Match |
+| ⌥⌘1 – ⌥⌘6 | Flashcards, Learn, Test, Match, Spell, Drop |
 | ⌘1 / ⌘2 | All decks / decks for StudyDock |
 | Esc | Back to the deck, then back to the library |
 | Space, ← → , S | Flip, sort or move, star (Flashcards) |
 | 1 – 4, Return | Pick a choice, continue (Learn) |
+| ⌘L | Hear it again (Spell) |
+| ⌘P | Pause or resume (Drop) |
 
 ## Privacy
 

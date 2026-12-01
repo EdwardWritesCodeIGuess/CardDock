@@ -8,12 +8,28 @@ import CardDockCore
 final class Speaker {
     static let shared = Speaker()
     private let synthesizer = AVSpeechSynthesizer()
-    func say(_ text: String) {
+
+    /// Speaks `text` in `language` (a code such as "es"), or in the language it seems to be written in.
+    /// Set while drawing screenshots, so checking the UI doesn't talk.
+    nonisolated(unsafe) static var muted = false
+
+    func say(_ text: String, language: String? = nil, slow: Bool = false) {
+        guard !Self.muted else { return }
         synthesizer.stopSpeaking(at: .immediate)
         let utterance = AVSpeechUtterance(string: text)
-        let recognizer = NLLanguageRecognizer(); recognizer.processString(text)
-        if let language = recognizer.dominantLanguage, let voice = AVSpeechSynthesisVoice(language: language.rawValue) { utterance.voice = voice }
+        if slow { utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.55 }
+        if let code = language ?? Self.language(of: [text]), let voice = AVSpeechSynthesisVoice(language: code) { utterance.voice = voice }
         synthesizer.speak(utterance)
+    }
+
+    func stop() { synthesizer.stopSpeaking(at: .immediate) }
+
+    /// The language a set of texts is written in. One short word is easy to misjudge, so modes that
+    /// read a whole side of a deck aloud ask once for all of it.
+    static func language(of texts: [String]) -> String? {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(texts.prefix(60).joined(separator: "\n"))
+        return recognizer.dominantLanguage?.rawValue
     }
 }
 
@@ -32,9 +48,10 @@ struct StudyHost: View {
                 Button { app.mode = nil } label: { Label(deck.title, systemImage: "chevron.left").lineLimit(1) }
                     .buttonStyle(.plain).foregroundStyle(DockStyle.accent).keyboardShortcut(.cancelAction).help("Back to the deck (Esc)")
                 Spacer()
-                ForEach(StudyMode.allCases) { other in
-                    Chip(title: other.title, symbol: other.symbol, selected: other == mode, tint: nil) { app.mode = other }
-                        .disabled(deck.cards.count < (other == .match ? 2 : 1))
+                // Six modes don't fit with names in a narrow window, so fall back to icons.
+                ViewThatFits(in: .horizontal) {
+                    modeChips(named: true)
+                    modeChips(named: false)
                 }
             }.padding(.horizontal, 24).padding(.vertical, 14)
             Divider()
@@ -44,13 +61,28 @@ struct StudyHost: View {
                 case .learn: LearnView(deck: deck) { score = $0 }
                 case .test: TestView(deck: deck) { score = $0 }
                 case .match: MatchView(deck: deck) { score = $0 }
+                case .spell: SpellView(deck: deck) { score = $0 }
+                case .drop: DropView(deck: deck) { score = $0 }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onDisappear {
+            Speaker.shared.stop()
             let seconds = Int(Date().timeIntervalSince(started))
             if seconds >= 10 || score.total > 0 { store.finish(deck.id, mode: mode, seconds: seconds, correct: score.correct, total: score.total) }
         }
+    }
+}
+
+extension StudyHost {
+    private func modeChips(named: Bool) -> some View {
+        HStack(spacing: 6) {
+            ForEach(StudyMode.allCases) { other in
+                Chip(title: named ? other.title : "", symbol: other.symbol, selected: other == mode, tint: nil) { app.mode = other }
+                    .disabled(deck.cards.count < other.minimumCards)
+                    .help(other.title)
+            }
+        }.fixedSize()
     }
 }
 
@@ -232,9 +264,16 @@ struct LearnView: View {
     @FocusState private var typing: Bool
 
     enum Scope: String, CaseIterable, Identifiable {
-        case due, all, starred
+        case today, due, all, starred
         var id: String { rawValue }
-        var title: String { self == .due ? "Not mastered" : self == .all ? "All cards" : "Starred" }
+        var title: String {
+            switch self {
+            case .today: return "Today's cards"
+            case .due: return "Not mastered"
+            case .all: return "All cards"
+            case .starred: return "Starred"
+            }
+        }
     }
     struct Feedback { var correct: Bool; var note: String?; var chosen: Int?; var typed: String? }
 
@@ -242,7 +281,9 @@ struct LearnView: View {
         VStack(spacing: 18) {
             HStack(spacing: 10) {
                 Menu("Cards: \(scope.title)") {
-                    ForEach(Scope.allCases) { option in Button(option.title) { scope = option; begin() }.disabled(cards(option).isEmpty) }
+                    ForEach(Scope.allCases) { option in
+                        if option != .today || !cards(.today).isEmpty { Button(option.title) { scope = option; begin() }.disabled(cards(option).isEmpty) }
+                    }
                 }.fixedSize()
                 Menu("Answer with: \(Side(rawValue: answerWith)?.title ?? "Definition")") {
                     ForEach(Side.allCases) { side in Button(side.title) { answerWith = side.rawValue; begin() } }
@@ -265,7 +306,9 @@ struct LearnView: View {
         }
         .padding(28).frame(maxWidth: 820)
         .onAppear {
-            scope = deck.dueCards().isEmpty ? .all : .due
+            if app.learnToday && !cards(.today).isEmpty { scope = .today }
+            else { scope = deck.dueCards().isEmpty ? .all : .due }
+            app.learnToday = false
             begin()
         }
     }
@@ -273,6 +316,7 @@ struct LearnView: View {
     private func cards(_ scope: Scope) -> [Card] {
         let all = (store.deck(deck.id) ?? deck).cards
         switch scope {
+        case .today: return (store.deck(deck.id) ?? deck).todaysCards()
         case .due: return all.filter { $0.progress.mastery < .mastered || $0.progress.isDue() }
         case .all: return all
         case .starred: return all.filter(\.starred)
@@ -448,6 +492,7 @@ struct ProgressBar: View {
     var done: Int
     var halfway: Int
     var total: Int
+    var doneLabel = "learned"
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             GeometryReader { geo in
@@ -458,7 +503,7 @@ struct ProgressBar: View {
                 }
             }.frame(height: 8)
             HStack {
-                Text("\(done) learned").foregroundStyle(DockStyle.good)
+                Text("\(done) \(doneLabel)").foregroundStyle(DockStyle.good)
                 if halfway > 0 { Text("· \(halfway) halfway").foregroundStyle(DockStyle.color(.familiar)) }
                 Spacer()
                 Text("\(total) cards").foregroundStyle(DockStyle.muted)

@@ -8,8 +8,8 @@ This page covers using the two apps together, then what happens behind each butt
 
 | App | Version | Get it |
 |---|---|---|
-| CardDock | 1.0 or later | `install.sh` in this repository |
-| StudyDock | 2.1 or later, the first version with CardDock links | StudyDock's own repository |
+| CardDock | 1.0 or later | [Install](README.md#install) from this repository |
+| StudyDock | 2.1 or later, the first version with CardDock links | [StudyDock repository](https://github.com/EdwardWritesCodeIGuess/StudyDock): the same one-line install |
 
 To check, open CardDock's **Settings**. The StudyDock section says one of three things:
 
@@ -63,6 +63,7 @@ Each StudyDock item has at most one deck. Linking a second deck to the same quiz
 
 - **Countdown**: days until the quiz or test.
 - **Daily goal**: cards not mastered yet ÷ days left, rounded up. For example, 12 cards and 5 days left means 3 cards a day.
+- **Study today's cards**: one click starts Learn with just today's share. That's the daily goal's worth of your weakest cards, plus mastered cards due for a review. The button says how many of each.
 - **Earlier reviews**: CardDock normally waits a few days before bringing a mastered card back. For a linked deck, it never waits more than half the time left before the test, so every card gets at least one review before the test.
 
 ### 4. Plan a review session
@@ -179,12 +180,16 @@ StudyDock's main window is a single window rather than a window group. A window 
 
 **When cards come back.** Cards that aren't mastered are always up for study. Mastered cards return after 4 days × (times right − times wrong), up to 14 days. For a linked deck, no card waits more than half the time left before the test.
 
-**The four modes:**
+**The six modes:**
 
 - **Learn**: rounds of 7 cards, weakest first. Each card is multiple choice first, then typed. A miss comes back later in the same round. Cards already *Almost there* skip straight to typing.
 - **Test**: true/false, multiple choice, written, and matching (up to 5 pairs per question). It's graded at the end, with **I was right** for answers the grader got wrong.
 - **Flashcards**: flip, sort into *Know it* and *Still learning*, then study only the misses.
 - **Match**: pair terms against the clock. A wrong pair adds a second, and the best time is saved per deck.
+- **Spell**: hear the answer and type it. Unlike everywhere else, accents and every letter count. A miss shows the answer letter by letter, with letters you got in green, letters you missed in red, and extra ones struck through. You type it correctly once, and the card returns at the end. The read-aloud language is worked out from the whole side of the deck, so one short word isn't read with the wrong accent.
+- **Drop**: cards fall; type each answer before it lands. Points are 10 × level, plus a bonus for clearing a card early. The level rises every 5 cards, and cards fall faster (12 seconds a screen at first, down to 4.5) and more of them at once (up to 4). Three landings end it. The game pauses when you switch apps.
+
+Every mode except Match updates the same per-card progress (Flashcards when you sort cards), so a Drop game or a Spell round counts toward mastery and the daily goal.
 
 **Lenient grading.** When checking typed answers, CardDock ignores:
 
@@ -199,7 +204,7 @@ Answers with alternatives ("big; large", "big / large") accept either one. A mis
 Each repository has behavior checks that run with only Apple's command-line tools. Both include their side of the link contract.
 
 ```sh
-bash Scripts/check-core.sh    # CardDock: 46 checks. StudyDock: 24 checks.
+bash Scripts/check-core.sh    # CardDock: 57 checks. StudyDock: 24 checks.
 ```
 
 To watch real links arrive, use **trace mode**. It only works together with `--demo`, so your library is never touched. After each link, the app saves a picture of every open window and a line in `trace.log`.
