@@ -41,6 +41,10 @@ struct StudyHost: View {
     @EnvironmentObject private var app: AppState
     @State private var started = Date()
     @State private var score = (correct: 0, total: 0)
+    @AppStorage(TrenchcoatGuy.settingKey) private var trenchcoat = false
+    @State private var cue: TrenchcoatGuy.Event?
+
+    private var showsGuy: Bool { (trenchcoat || TrenchcoatGuy.preview != nil) && [.flashcards, .learn, .spell].contains(mode) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,16 +59,30 @@ struct StudyHost: View {
                 }
             }.padding(.horizontal, 24).padding(.vertical, 14)
             Divider()
-            Group {
-                switch mode {
-                case .flashcards: FlashcardsView(deck: deck) { score = $0 }
-                case .learn: LearnView(deck: deck) { score = $0 }
-                case .test: TestView(deck: deck) { score = $0 }
-                case .match: MatchView(deck: deck) { score = $0 }
-                case .spell: SpellView(deck: deck) { score = $0 }
-                case .drop: DropView(deck: deck) { score = $0 }
+            GeometryReader { geo in
+                HStack(alignment: .bottom, spacing: 0) {
+                    Group {
+                        switch mode {
+                        case .flashcards: FlashcardsView(deck: deck) { score = $0 }
+                        case .learn: LearnView(deck: deck) { score = $0 }
+                        case .test: TestView(deck: deck) { score = $0 }
+                        case .match: MatchView(deck: deck) { score = $0 }
+                        case .spell: SpellView(deck: deck) { score = $0 }
+                        case .drop: DropView(deck: deck) { score = $0 }
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if showsGuy {
+                        TrenchcoatGuy(event: cue)
+                            .frame(width: min(200, max(110, 115 + (geo.size.width - 670) * 0.29)), height: max(0, min(geo.size.height - 16, 420)))
+                            .padding(.trailing, 12).padding(.bottom, 12)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .environment(\.flasher, FlasherCue { kind in cue = TrenchcoatGuy.Event(kind: kind) })
+        }
+        .onAppear {
+            if let preview = TrenchcoatGuy.preview, let kind = preview.kind { cue = TrenchcoatGuy.Event(kind: kind) }
         }
         .onDisappear {
             Speaker.shared.stop()
@@ -103,6 +121,7 @@ struct FlashcardsView: View {
     @State private var learning: Set<UUID> = []
     @State private var finished = false
     @FocusState private var focused: Bool
+    @Environment(\.flasher) private var flasher
 
     private var front: Side { (Side(rawValue: answerWith) ?? .definition).other }
     private var live: Deck { store.deck(deck.id) ?? deck }
@@ -211,7 +230,11 @@ struct FlashcardsView: View {
         }.frame(maxWidth: 560)
     }
 
-    private func flip() { guard !finished else { return }; flipped.toggle() }
+    private func flip() {
+        guard !finished else { return }
+        flipped.toggle()
+        if flipped { flasher(.flash) }
+    }
     private func step(_ delta: Int) {
         guard !order.isEmpty else { return }
         let next = index + delta
@@ -222,6 +245,7 @@ struct FlashcardsView: View {
         guard !finished, let card else { return }
         if know { known.insert(card.id); learning.remove(card.id) } else { learning.insert(card.id); known.remove(card.id) }
         store.record(deck.id, card.id, correct: know, written: false)
+        flasher(know ? .right : .wrong)
         report((known.count, known.count + learning.count))
         step(1)
     }
@@ -262,6 +286,7 @@ struct LearnView: View {
     @State private var asked = 0
     @State private var right = 0
     @FocusState private var typing: Bool
+    @Environment(\.flasher) private var flasher
 
     enum Scope: String, CaseIterable, Identifiable {
         case today, due, all, starred
@@ -457,6 +482,7 @@ struct LearnView: View {
         self.feedback = feedback
         session.answer(q, correct: correct)
         store.record(deck.id, q.cardID, correct: correct, written: written)
+        flasher(correct ? .right : .wrong)
         asked += 1; if correct { right += 1 }
         report((right, asked))
     }
@@ -464,6 +490,7 @@ struct LearnView: View {
     private func overrule(_ q: LearnQuestion) {
         session.overrule(q)
         store.record(deck.id, q.cardID, correct: true, written: true)
+        flasher(.right)
         right += 1; report((right, asked))
         advance()
     }

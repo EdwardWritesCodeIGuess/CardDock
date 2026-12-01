@@ -31,6 +31,8 @@ That downloads CardDock, puts it in Applications, and opens it.
 
 **Progress is remembered per card**: *Not studied → Still learning → Almost there → Mastered*. Recognizing an answer moves a card up to *Almost there*. Typing it from memory after that masters it. Mastered cards come back for review after a few days, sooner if a test is close.
 
+**Just for fun: Trenchcoat Guy.** Turn him on in Settings › Just for fun. A shady cartoon guy in a trenchcoat stands next to Flashcards, Learn, and Spell. Flip a card and he flashes you… the answer (his coat is lined with flashcards). Get one wrong and a boxing glove on a spring pops out of his coat, *boyoyoing*. Get one right and he shows off a gold medal. He's off until you turn him on, and his sound effects have their own switch.
+
 ## Making decks
 
 - **Type them.** ⌘N, then fill in term and definition. Tab moves between boxes and ⌘Return adds a card.

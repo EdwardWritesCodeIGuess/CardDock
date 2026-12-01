@@ -159,6 +159,8 @@ struct SettingsPage: View {
     @AppStorage("matchStudyDockTheme") private var matchTheme = true
     @AppStorage("answerWith") private var answerWith = Side.definition.rawValue
     @AppStorage("speakTerms") private var speakTerms = false
+    @AppStorage(TrenchcoatGuy.settingKey) private var trenchcoat = false
+    @AppStorage(TrenchcoatGuy.soundKey) private var trenchcoatSounds = true
 
     var body: some View {
         ScrollView {
@@ -204,6 +206,14 @@ struct SettingsPage: View {
                         if !installed || !current {
                             Button(installed ? "Update StudyDock" : "Get StudyDock") { NSWorkspace.shared.open(StudyDockLauncher.downloadPage) }.buttonStyle(SecondaryButtonStyle())
                         }
+                    }
+                }
+                DockCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionLabel("Just for fun")
+                        Toggle("Trenchcoat Guy", isOn: $trenchcoat)
+                        Hint("A shady cartoon guy in a trenchcoat stands next to Flashcards, Learn, and Spell. Flip a card and he flashes you… the answer. Get one wrong and a boxing glove on a spring pops out of his coat (boyoyoing). Get one right and he shows off a gold medal.")
+                        Toggle("Play his sound effects", isOn: $trenchcoatSounds).disabled(!trenchcoat)
                     }
                 }
                 DockCard {

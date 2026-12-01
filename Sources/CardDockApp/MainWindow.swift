@@ -192,7 +192,7 @@ extension Preview {
         }
     }
 
-    static let pages = ["all", "deck", "flashcards", "learn", "test", "match", "spell", "spell-miss", "drop", "drop-play", "editor", "import", "offer", "schedule", "studydock", "settings"]
+    static let pages = ["all", "deck", "flashcards", "learn", "test", "match", "spell", "spell-miss", "drop", "drop-play", "flasher", "flasher-wrong", "flasher-right", "flasher-idle", "flasher-live", "editor", "import", "offer", "schedule", "studydock", "settings"]
 
     static func configure(_ page: String?, app: AppState, store: DeckStore) {
         let first = store.decks.first
@@ -208,6 +208,12 @@ extension Preview {
         case "schedule": app.deckID = first?.id; app.scheduling = first?.id
         case "spell-miss": app.deckID = store.decks.dropFirst().first?.id; app.mode = .spell; app.previewPlay = true
         case "drop-play": app.deckID = store.decks.dropFirst().first?.id; app.mode = .drop; app.previewPlay = true
+        case "flasher": app.deckID = first?.id; app.mode = .flashcards; TrenchcoatGuy.preview = (.flash, 0.45)
+        case "flasher-wrong": app.deckID = first?.id; app.mode = .learn; TrenchcoatGuy.preview = (.wrong, 0.5)
+        case "flasher-right": app.deckID = store.decks.dropFirst().first?.id; app.mode = .spell; TrenchcoatGuy.preview = (.right, 0.6)
+        case "flasher-idle": app.deckID = first?.id; app.mode = .flashcards; TrenchcoatGuy.preview = (nil, 0)
+        // Spell misspells a word by itself, and that miss is what cues him.
+        case "flasher-live": app.deckID = store.decks.dropFirst().first?.id; app.mode = .spell; app.previewPlay = true; TrenchcoatGuy.preview = (nil, 0.5)
         case let name?:
             if let mode = StudyMode(rawValue: name) { app.deckID = first?.id; app.mode = mode }
         default: break
@@ -225,6 +231,7 @@ extension Preview {
             guard !remaining.isEmpty else { NSApp.terminate(nil); return }
             let page = remaining.removeFirst()
             let store = DeckStore(demo: true), app = AppState()
+            TrenchcoatGuy.preview = nil
             configure(page, app: app, store: store)
             let root = Themed { MainWindow() }.environmentObject(store).environmentObject(app).frame(width: 1160, height: 800)
             let window = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 1160, height: 800), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)

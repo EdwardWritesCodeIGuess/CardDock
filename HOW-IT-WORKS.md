@@ -191,6 +191,8 @@ StudyDock's main window is a single window rather than a window group. A window 
 
 Every mode except Match updates the same per-card progress (Flashcards when you sort cards), so a Drop game or a Spell round counts toward mastery and the daily goal.
 
+**Trenchcoat Guy** (Settings › Just for fun, off by default) is a joke sidekick for Flashcards, Learn, and Spell. He flashes the answer when you flip a card, pops a boxing glove on a spring when you miss, and shows off a medal when you're right. He only reacts: grading and progress are the same with him on or off. He and his sound effects are drawn and made in code (`Sources/CardDockApp/TrenchcoatGuy.swift`), so there are no image or sound files.
+
 **Lenient grading.** When checking typed answers, CardDock ignores:
 
 - Capitals, punctuation, and extra spaces.

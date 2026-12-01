@@ -20,6 +20,7 @@ struct SpellView: View {
     @State private var language: String?
     @State private var right = 0
     @FocusState private var focused: Bool
+    @Environment(\.flasher) private var flasher
 
     private var live: Deck { store.deck(deck.id) ?? deck }
     private var side: Side { Side(rawValue: spellSide) ?? .term }
@@ -166,6 +167,7 @@ struct SpellView: View {
         let outcome = session.answer(giveUp ? "" : typed)
         result = outcome
         store.record(deck.id, card.id, correct: outcome == .correct, written: true)
+        flasher(outcome == .correct ? .right : .wrong)
         if outcome == .correct { right += 1 }
         report((right, session.asked))
         if outcome == .correct {
