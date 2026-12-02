@@ -221,12 +221,39 @@ Every mode except Match updates the same per-card progress (Flashcards when you 
 
 Answers with alternatives ("big; large", "big / large") accept either one. A missing accent, or one typo in a long word (two in a very long one), counts as right with a note.
 
+## Importing from a link
+
+**Import › From a Link…** (⇧⌘L) reads cards from a page. How it reads each kind of link (`LinkReader` in `Sources/CardDockCore/LinkImport.swift`):
+
+| Link | How the cards are read |
+|---|---|
+| Quizlet set | The set page carries every card in its page data (`__NEXT_DATA__`, inside a JSON string under `studiableItems`). Each card has a term side and a definition side; a side that's only a picture can't be a card, so it's left out and counted in a note. If that data is missing, the term list on the page, then the schema.org flashcards Quizlet publishes for search engines (only the first ten). |
+| Gizmos | Any link with a Gizmo's `resourceId` goes to its lesson page. The page lists the vocabulary ("dividend, divisor, …") and links a vocabulary sheet (`…Vocab.docx`, `…Vocab.pdf`). CardDock downloads the Word sheet (PDF if that fails), reads lines like "Dividend – a number that is divided…", and keeps only the listed words, so the examples under each one stay out. |
+| Knowt | The card editors in the set's list, in pairs. |
+| Kahoot | Kahoot's public quiz data (`create.kahoot.it/rest/kahoots/<id>/card`). Each question's right choices become the answer, separated by semicolons so either is accepted. |
+| Google Docs / Sheets | Downloaded as text / CSV through Google's export links. A file that isn't shared with "Anyone with the link" comes back as a sign-in page, and CardDock says so. |
+| Word, PDF, text, CSV | Downloaded and read with macOS's own converters. |
+| Any other page | schema.org flashcards or glossary terms, then `<dl>` lists, then the biggest table, then lines of text. For lines, the separator (tab, dash, colon, equals) that makes the most real cards wins; labels like "Name:", "Directions:", or "Example:" don't count as terms. |
+
+Pages open in a web view inside the sheet, kept out of sight. CardDock reads the page a few times as it settles (Quizlet's data is complete at once; other pages count as done when two reads in a row agree). If the page is a human check ("Press & Hold", "Just a moment…", CAPTCHA), the page appears so you can do it yourself, and CardDock keeps reading it until the cards show up. **Show Page** shows what it's reading at any time, which is also how you sign in to see a private or class set. Plain downloads of Quizlet and Gizmos pages get a CAPTCHA page instead, which is why a real web view is used.
+
+CardDock never gets around these checks itself; you do them, the same as in a browser.
+
+To try a link without touching your library: `open -a CardDock --args --demo --trace ~/Library/Containers/com.edwardlink.CardDock/Data/trace --link "<url>"`. What it found goes in `link.log` in that folder, with a picture of the sheet.
+
+Checked this way on Dec 2, 2026, in the app:
+
+- A 20-card public Quizlet set: all 20 cards, in order, in about 2 seconds. No human check came up that time; that path (the page appearing for "Press & Hold") is covered by the behavior checks, not yet by a real Quizlet check.
+- A Gizmos lesson link and a Gizmos launch link: the 4 vocabulary words with their definitions, without the examples.
+- A Knowt set (39 terms: 37 cards, one wordless card and one repeat noted), a 22-question Kahoot, a Gizmos vocabulary sheet linked directly (17 of 17), and a public Google Doc.
+- Not a link, and a page with no terms: each says so.
+
 ## Checking it yourself
 
 Each repository has behavior checks that run with only Apple's command-line tools. Both include their side of the link contract.
 
 ```sh
-bash Scripts/check-core.sh    # CardDock: 57 checks. StudyDock: 24 checks.
+bash Scripts/check-core.sh    # CardDock: 121 checks. StudyDock: 24 checks.
 ```
 
 To watch real links arrive, use **trace mode**. It only works together with `--demo`, so your library is never touched. After each link, the app saves a picture of every open window and a line in `trace.log`.
@@ -262,3 +289,4 @@ Checked this way on Nov 30, 2026:
 | Waiting while you edit | `AppState.receive` in `Sources/CardDockApp/CardDockApp.swift` | `AppState.receive` in `Sources/StudyDockApp/StudyDockApp.swift` |
 | Screens | `Sources/CardDockApp/StudyDockSheets.swift` (offer, review session), `DeckPage.swift` (linked deck card) | `CardPickView` in `CardDockBridge.swift`, the Flashcards button in `TaskDetail.swift` |
 | Cards from notes | `CardImporter.cards(inNotes:)` in `Sources/CardDockCore/Importer.swift` | |
+| Cards from a link | `LinkReader` in `Sources/CardDockCore/LinkImport.swift`, `LinkImportSheet.swift` | |

@@ -56,6 +56,7 @@ struct DeckPage: View {
                 Button { app.editing = EditRequest(deck: deck, isNew: false) } label: { Label("Edit", systemImage: "pencil") }.buttonStyle(SecondaryButtonStyle())
                 Menu {
                     Button { app.editing = EditRequest(deck: deck, isNew: false, startWithImport: true) } label: { Label("Add Cards from Text…", systemImage: "doc.on.clipboard") }
+                    Button { app.editing = EditRequest(deck: deck, isNew: false, startWithLink: "") } label: { Label("Add Cards from a Link…", systemImage: "link") }
                     Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(CardImporter.export(deck.cards), forType: .string); app.flash("Copied \(deck.cards.count) cards") } label: { Label("Copy as Text", systemImage: "doc.on.doc") }
                     Button { exporting = TextFile(text: CardImporter.export(deck.cards), name: deck.title, type: .plainText) } label: { Label("Export as Text…", systemImage: "square.and.arrow.up") }
                     Button { exporting = TextFile(text: CardImporter.csv(deck.cards), name: deck.title, type: .commaSeparatedText) } label: { Label("Export as CSV…", systemImage: "tablecells") }

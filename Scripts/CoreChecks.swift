@@ -278,6 +278,85 @@ enum CoreChecks {
         let unitTest = UpcomingItem(id: UUID(), title: "Unit 4 test", subject: "Chemistry Honors", kind: "test", due: now.addingTimeInterval(86400 * 6))
         check(Advisor.advise([unitTest], decks: [ions], now: now).first?.action == .link(ions.id), "A deck in “Chem” is suggested for a “Chemistry Honors” test")
 
+        // Importing from a link
+        func web(_ text: String) -> URL { URL(string: text)! }
+        check(LinkReader.link(in: "quizlet.com/13483842/cell-organelles-flash-cards/")?.absoluteString == "https://quizlet.com/13483842/cell-organelles-flash-cards/", "A bare quizlet.com address is a link")
+        check(LinkReader.link(in: "study this https://quizlet.com/1/a-flash-cards/ thanks")?.host == "quizlet.com" && LinkReader.link(in: "http://example.com/x")?.scheme == "https", "The link inside a message is found, and http becomes https")
+        check(LinkReader.link(in: "mitosis - cell division") == nil && !LinkReader.isOnlyLink("cell: unit\nhttps://a.com") && LinkReader.isOnlyLink(" https://quizlet.com/1/x/ "), "Lists aren't links")
+        check(LinkReader.route(for: web("https://quizlet.com/13483842/cell-organelles-flash-cards/")) == .page(web("https://quizlet.com/13483842/cell-organelles-flash-cards/"), site: .quizlet), "Quizlet sets open as pages")
+        check(LinkReader.route(for: web("https://gizmos.explorelearning.com/find-gizmos/launch-gizmo?resourceId=1002")) == .page(web("https://gizmos.explorelearning.com/find-gizmos/lesson-info?resourceId=1002"), site: .gizmos), "A Gizmo link goes to its lesson page")
+        check(LinkReader.route(for: web("https://docs.google.com/document/d/abc123/edit?usp=sharing")) == .download(web("https://docs.google.com/document/d/abc123/export?format=txt"), kind: .text, source: "Google Docs"), "Google Docs download as text")
+        check(LinkReader.route(for: web("https://docs.google.com/spreadsheets/d/xyz/edit#gid=42")) == .download(web("https://docs.google.com/spreadsheets/d/xyz/export?format=csv&gid=42"), kind: .csv, source: "Google Sheets"), "Google Sheets download the right tab as CSV")
+        check(LinkReader.route(for: web("https://docs.google.com/spreadsheets/d/e/2PACX-1v/pubhtml")) == .download(web("https://docs.google.com/spreadsheets/d/e/2PACX-1v/pub?output=csv"), kind: .csv, source: "Google Sheets"), "Published sheets download as CSV")
+        check(LinkReader.route(for: web("https://create.kahoot.it/details/cell-organelles/bc86e97f-bfaf-4b65-b2a8-89a2b3824120")) == .download(web("https://create.kahoot.it/rest/kahoots/bc86e97f-bfaf-4b65-b2a8-89a2b3824120/card/?includeKahoot=true"), kind: .kahoot, source: "Kahoot"), "Kahoot links read the quiz's data")
+        check(LinkReader.route(for: web("https://el-gizmos.s3.amazonaws.com/grizzly/materials/CellStructureVocab.docx")) == .download(web("https://el-gizmos.s3.amazonaws.com/grizzly/materials/CellStructureVocab.docx"), kind: .word, source: "el-gizmos.s3.amazonaws.com"), "Word files download")
+
+        // Shaped like a real Quizlet set page: the cards sit in a JSON string inside the page data.
+        func side(_ label: String, _ id: Int, _ text: String?) -> [String: Any] {
+            ["sideId": id, "label": label, "media": text.map { [["type": 1, "plainText": $0, "languageCode": "en"]] } ?? [["type": 2, "url": "https://o.quizlet.com/x.jpg"]]]
+        }
+        let items: [[String: Any]] = [
+            ["id": 2, "rank": 1, "isDeleted": false, "cardSides": [side("word", 1, "Cell Membrane"), side("definition", 2, "a thin layer around the cytoplasm of a cell")]],
+            ["id": 1, "rank": 0, "isDeleted": false, "cardSides": [side("word", 1, "Ribosomes"), side("definition", 2, "small round structures that make proteins")]],
+            ["id": 3, "rank": 2, "isDeleted": false, "cardSides": [side("word", 1, "Label the nucleus"), side("definition", 2, nil)]],
+            ["id": 4, "rank": 3, "isDeleted": true, "cardSides": [side("word", 1, "Gone"), side("definition", 2, "deleted card")]],
+        ]
+        let redux = String(data: try JSONSerialization.data(withJSONObject: ["studyModesCommon": ["studiableData": ["studiableItems": items]]]), encoding: .utf8)!
+        let nextData = String(data: try JSONSerialization.data(withJSONObject: ["props": ["pageProps": ["setTitle": "Cell Organelles Flashcards", "dehydratedReduxStateKey": redux]]]), encoding: .utf8)!
+        let quizletPage = PageSnapshot(url: "https://quizlet.com/13483842/cell-organelles-flash-cards/", title: "Cell Organelles Flashcards | Quizlet", nextData: nextData,
+                                       text: "Cell Organelles\nTerms in this set (3)\nRibosomes")
+        let quizlet = LinkReader.read(quizletPage, site: .quizlet)
+        check(quizlet?.cards.map(\.term) == ["Ribosomes", "Cell Membrane"] && quizlet?.title == "Cell Organelles" && quizlet?.source == "Quizlet", "Quizlet sets import in order, without deleted cards")
+        check(quizlet?.notes.count == 1 && quizlet?.notes.first?.contains("1 card has only a picture") == true, "Picture-only Quizlet cards are left out with a note")
+        let ld = #"{"@context":"https://schema.org/","@type":"Quiz","hasPart":[{"@type":"Question","eduQuestionType":"Flashcard","text":"Ribosomes","acceptedAnswer":{"@type":"Answer","text":"small round structures that make proteins"}},{"@type":"Question","text":"Nucleus &amp; DNA","acceptedAnswer":{"@type":"Answer","text":"holds the <b>DNA</b>"}}]}"#
+        let structured = LinkReader.read(PageSnapshot(url: "https://quizlet.com/1/x/", title: "Cells | Quizlet", jsonLD: [ld]), site: .quizlet)
+        check(structured?.cards.map(\.definition) == ["small round structures that make proteins", "holds the DNA"] && structured?.cards[1].term == "Nucleus & DNA", "Without page data, schema.org flashcards are read, HTML removed")
+        check(LinkReader.read(PageSnapshot(url: "https://quizlet.com/1/x/", sides: ["uno", "one", "dos", "two"]), site: .quizlet)?.cards.map(\.term) == ["uno", "dos"], "Quizlet's term list is the last resort")
+        check(LinkReader.read(PageSnapshot(url: "https://knowt.com/flashcards/1", title: "T cells Flashcards | Knowt", sides: ["What do naive B cells become?", "plasma cells", "What is a synapse?", "a junction"], text: "39 Terms"), site: .knowt)?.notes.first?.contains("2 of this set’s 39") == true, "Knowt sets import, saying when some terms were missing")
+
+        let knowt = LinkReader.read(PageSnapshot(url: "https://knowt.com/flashcards/1", sides: ["B cells become?", "plasma cells\n\n\n\nmemory B cells  ", "Label this", "", "Synapse", "a junction", "Synapse", "a junction"], text: "4 Terms"), site: .knowt)
+        check(knowt?.cards.map(\.definition) == ["plasma cells\nmemory B cells", "a junction"] && knowt?.notes == ["1 card has a side with no words (usually a picture), so it was left out.", "1 card was in the set twice, so it’s in once."], "Blank lines are tidied; wordless and repeated cards are counted, not blamed on the site")
+        check(LinkReader.title(fileName: "CellStructureVocab.docx") == "Cell Structure Vocab" && LinkReader.title(fileName: "unit_3 vocab.txt") == "unit 3 vocab" && LinkReader.title(fileName: "export.txt") == "", "File names make readable titles")
+        let blocked = PageSnapshot(url: "https://quizlet.com/1/x/", title: "Access to this page has been denied", text: "Before we continue...\nPress & Hold to confirm you are\na human (and not a bot).")
+        check(LinkReader.blocker(blocked) == "Quizlet wants to check that you’re a person." && LinkReader.read(blocked, site: .quizlet) == nil, "A human check is spotted")
+        check(LinkReader.blocker(PageSnapshot(url: "https://a.com", title: "Glossary", text: "This site is protected by reCAPTCHA and the Google Privacy Policy.")) == nil, "Mentioning reCAPTCHA isn't a human check")
+
+        let table = PageSnapshot(url: "https://teacher.example.com/unit3", title: "Unit 3 Vocabulary - Mr. Smith", heading: "Unit 3 Vocabulary",
+                                 tables: [[["Term", "Definition"], ["la sala", "the living room"], ["la cocina", "the kitchen"], ["el baño", "the bathroom"]], [["Mon", "Tue"]]])
+        let fromTable = LinkReader.read(table, site: .web)
+        check(fromTable?.cards.count == 3 && fromTable?.cards[0].term == "la sala" && fromTable?.title == "Unit 3 Vocabulary" && fromTable?.source == "teacher.example.com", "Any page: the biggest table, without its header row")
+        check(LinkReader.read(PageSnapshot(url: "https://a.com", definitionLists: [[["osmosis", "water crossing a membrane"], ["diffusion", "spreading out"]]]), site: .web)?.cards.count == 2, "Any page: definition lists")
+        let notesPage = PageSnapshot(url: "https://a.com/notes", title: "Notes", text: "Home\nAbout\nName: ________\nDirections: Read the chapter.\nMitosis – cell division making two identical cells\nMeiosis – cell division making sex cells\nGamete – a sex cell\nExample: a sperm cell")
+        check(LinkReader.read(notesPage, site: .web)?.cards.map(\.term) == ["Mitosis", "Meiosis", "Gamete"], "Any page: term lines, skipping worksheet labels and examples")
+        check(LinkReader.read(PageSnapshot(url: "https://a.com", title: "News", text: "Welcome to our site\nRead more stories"), site: .web) == nil, "A page with no terms has no cards")
+
+        // The real text of a Gizmos vocabulary sheet (No Alien Left Behind), and its lesson page.
+        let sheet = "Vocabulary: No Alien Left Behind\n\nVocabulary\n\n\t•\tDividend – a number that is divided by another number.\n\t•\tExample: 20 ÷ 4 = 5. The dividend is 20.\n\t•\tExample: 9 ÷ 2 = 4 R1. The dividend is 9.\n\n\t•\tDivisor – a number that divides another number.\n\t•\tExample: 20 ÷ 4 = 5. The divisor is 4.\n\n\t•\tQuotient – the result of division.\n\t•\tExample: 9 ÷ 2 = 4 R1. The quotient is 4, and the remainder is 1.\n\n\t•\tRemainder – the number “left over” when two numbers are divided.\n\t•\tA remainder can also be expressed as a fraction; the remainder is the numerator, and the divisor is the denominator."
+        let lessonPage = PageSnapshot(url: "https://gizmos.explorelearning.com/find-gizmos/lesson-info?resourceId=1002", title: "Lesson Info for No Alien Left Behind (Division with Remainders) | ExploreLearning Gizmos",
+                                      heading: "No Alien Left Behind (Division with Remainders)",
+                                      links: [.init(text: "MS Word", href: "https://el-gizmos.s3.amazonaws.com/grizzly/materials/NoAlienLeftBehindSE.docx"),
+                                              .init(text: "PDF", href: "https://el-gizmos.s3.amazonaws.com/grizzly/materials/NoAlienLeftBehindVocab.pdf"),
+                                              .init(text: "MS Word", href: "https://el-gizmos.s3.amazonaws.com/grizzly/materials/NoAlienLeftBehindVocab.docx")],
+                                      text: "Learning Objectives\nModel division of whole numbers.\n\nVOCABULARY\n\ndividend, divisor, quotient, remainder, factor\n\nLesson Materials")
+        let lesson = LinkReader.gizmosLesson(lessonPage)
+        check(lesson?.terms == ["dividend", "divisor", "quotient", "remainder", "factor"] && lesson?.sheets.map(\.pathExtension) == ["docx", "pdf"] && lesson?.title == "No Alien Left Behind (Division with Remainders)", "A Gizmos lesson's words and vocabulary sheet are found, Word first")
+        let gizmo = lesson.flatMap { LinkReader.gizmos($0, sheet: sheet) }
+        check(gizmo?.cards.map(\.term) == ["Dividend", "Divisor", "Quotient", "Remainder"] && gizmo?.cards[2].definition == "the result of division.", "Gizmos definitions come from the sheet, without the examples")
+        check(gizmo?.notes.first?.contains("factor") == true, "A listed word the sheet doesn't define is named")
+        check(LinkReader.fileCards(sheet, kind: .word).count == 4, "A vocabulary sheet opened directly reads the same")
+        check(LinkReader.fileCards("Term,Definition\nosmosis,water crossing a membrane\n\"cell, plant\",has a wall\n", kind: .csv).map(\.term) == ["osmosis", "cell, plant"], "Sheets as CSV, without a header row")
+
+        // Shaped like Kahoot's public quiz data.
+        let kahootData = try JSONSerialization.data(withJSONObject: ["kahoot": ["title": "Cell Organelles", "questions": [
+            ["type": "quiz", "question": "Plants absorb sunlight using which <b>organelle</b>?", "choices": [["answer": "Chloroplast", "correct": true], ["answer": "Nucleus", "correct": false]]],
+            ["type": "multiple_select_quiz", "question": "Which are in animal cells?", "choices": [["answer": "Nucleus", "correct": true], ["answer": "Cell wall", "correct": false], ["answer": "Mitochondria", "correct": true]]],
+            ["type": "survey", "question": "Did you like this?", "choices": [["answer": "Yes", "correct": false]]],
+            ["type": "content", "title": "Info slide"],
+        ] as [Any]]])
+        let kahoot = LinkReader.kahoot(kahootData)
+        check(kahoot?.cards.map(\.definition) == ["Chloroplast", "Nucleus; Mitochondria"] && kahoot?.cards[0].term == "Plants absorb sunlight using which organelle?" && kahoot?.title == "Cell Organelles", "Kahoot questions become cards with their right answers")
+        check(kahoot?.notes.first?.hasPrefix("2 slides") == true, "Polls and info slides are left out with a note")
+
         print("\(passed) behavioral checks passed.")
     }
 }

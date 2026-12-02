@@ -19,6 +19,8 @@ struct EditRequest: Identifiable {
     var deck: Deck
     var isNew: Bool
     var startWithImport = false
+    /// Open "Import from a link" first. A link given here is read right away.
+    var startWithLink: String?
 }
 
 /// "Study Flashcards" arrived from StudyDock for an item that has no deck yet.
@@ -101,8 +103,10 @@ final class AppState: ObservableObject {
         if section == .settings { section = .all }   // Back from the deck shouldn't lead to Settings.
         deckID = deck; self.mode = mode
     }
-    func newDeck(importing: Bool = false, subject: String = "") {
-        editing = EditRequest(deck: Deck(title: "", subject: subject, cards: importing ? [] : [Card(term: "", definition: ""), Card(term: "", definition: "")]), isNew: true, startWithImport: importing)
+    func newDeck(importing: Bool = false, fromLink link: String? = nil, subject: String = "") {
+        let empty = importing || link != nil
+        editing = EditRequest(deck: Deck(title: "", subject: subject, cards: empty ? [] : [Card(term: "", definition: ""), Card(term: "", definition: "")]),
+                              isNew: true, startWithImport: importing, startWithLink: link)
     }
 
     func flash(_ text: String) {
@@ -146,7 +150,12 @@ struct CardDockApp: App {
     @StateObject private var store = DeckStore(demo: ProcessInfo.processInfo.arguments.contains("--demo"))
     @StateObject private var app = AppState()
 
-    init() { NSApplication.shared.setActivationPolicy(.regular) }
+    init() {
+        // Launch flags such as `--trace <folder>` or `--link <url>` aren't files to open. Without
+        // this, macOS treats them as files, and a launch that opens files skips the main window.
+        UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": false])
+        NSApplication.shared.setActivationPolicy(.regular)
+    }
 
     var body: some Scene {
         WindowGroup("CardDock", id: "main") {
@@ -172,6 +181,7 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Deck…") { show(); app.newDeck() }.keyboardShortcut("n", modifiers: .command)
             Button("New Deck from Text…") { show(); app.newDeck(importing: true) }.keyboardShortcut("i", modifiers: [.command, .shift])
+            Button("New Deck from Link…") { show(); app.newDeck(fromLink: "") }.keyboardShortcut("l", modifiers: [.command, .shift])
             Divider()
             Button("Show Main Window") { show() }.keyboardShortcut("0", modifiers: .command)
         }

@@ -9,6 +9,7 @@ struct DeckEditor: View {
     let request: EditRequest
     @State private var deck: Deck
     @State private var importing = false
+    @State private var linking: LinkStart?
     @FocusState private var focused: Field?
     /// Pictures stored while this editor was open. If you cancel, they're deleted again.
     @State private var added: [ReferenceImage] = []
@@ -26,6 +27,7 @@ struct DeckEditor: View {
         self.request = request
         _deck = State(initialValue: request.deck)
         _importing = State(initialValue: request.startWithImport)
+        _linking = State(initialValue: request.startWithLink.map { LinkStart(link: $0) })
     }
 
     private var filled: Int { deck.cards.filter { !$0.isBlank }.count }
@@ -37,6 +39,8 @@ struct DeckEditor: View {
                 Text(request.isNew ? "New deck" : "Edit deck").font(.system(size: 22, weight: .semibold, design: .rounded))
                 Spacer()
                 Button { importing = true } label: { Label("Paste a List…", systemImage: "doc.on.clipboard") }.buttonStyle(SecondaryButtonStyle())
+                Button { linking = LinkStart(link: "") } label: { Label("From a Link…", systemImage: "link") }.buttonStyle(SecondaryButtonStyle())
+                    .help("Get the cards from a Quizlet set, a Gizmos lesson, a Google Doc, or another page")
                 Button { choosingPictures = true } label: { Label("Add Pictures…", systemImage: "photo.on.rectangle.angled") }.buttonStyle(SecondaryButtonStyle())
                     .help("Keep pictures, like a periodic table, floating beside your cards while you write them. You can also drop them anywhere here.")
                 Button { swapSides() } label: { Label("Swap Sides", systemImage: "arrow.left.arrow.right") }.buttonStyle(SecondaryButtonStyle())
@@ -122,14 +126,20 @@ struct DeckEditor: View {
         .onDisappear { if !saved { store.discardReferences(added) } }
         .dockSheet(width: 760, height: 720, minWidth: 700, minHeight: 600)
         .sheet(isPresented: $importing) {
-            ImportSheet { cards in
-                deck.cards.removeAll { $0.isBlank }
-                deck.cards += cards
-                if deck.cards.isEmpty { deck.cards = [Card(term: "", definition: "")] }
+            ImportSheet(onImport: add) { link in
+                // A link pasted where a list goes: read the page instead.
+                importing = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { linking = LinkStart(link: link) }
+            }
+        }
+        .sheet(item: $linking) { start in
+            LinkImportSheet(initialLink: start.link, startNow: !start.link.trimmed.isEmpty) { cards, title in
+                add(cards)
+                if deck.title.trimmed.isEmpty { deck.title = title }
             }
         }
         .onAppear {
-            if deck.title.isEmpty && !importing { focused = .title }
+            if deck.title.isEmpty && !importing && linking == nil { focused = .title }
             if app.previewVariant == "enlarge" { enlarged = 0; app.previewVariant = "" }
         }
     }
@@ -160,6 +170,12 @@ struct DeckEditor: View {
         .padding(12)
         .background(DockStyle.card, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(DockStyle.line, lineWidth: 0.8))
+    }
+
+    private func add(_ cards: [Card]) {
+        deck.cards.removeAll { $0.isBlank }
+        deck.cards += cards
+        if deck.cards.isEmpty { deck.cards = [Card(term: "", definition: "")] }
     }
 
     private func addCard(_ proxy: ScrollViewProxy) {
@@ -239,6 +255,8 @@ struct DeckEditor: View {
 struct ImportSheet: View {
     var initialText = ""
     var onImport: ([Card]) -> Void
+    /// Called when what's pasted is a link, to read the page instead.
+    var onLink: ((String) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var term: TermSeparator = .automatic
@@ -250,6 +268,8 @@ struct ImportSheet: View {
 
     private var result: ImportResult {
         if let csvCards { return ImportResult(cards: csvCards, skipped: [], separator: .comma) }
+        // "https://…" would otherwise split at its colon into one odd card.
+        if onLink != nil && LinkReader.isOnlyLink(text) { return ImportResult(cards: [], skipped: [], separator: .automatic) }
         return CardImporter.parse(text, term: custom.isEmpty ? term : .custom(custom), card: card)
     }
 
@@ -303,7 +323,15 @@ struct ImportSheet: View {
                             if result.cards.isEmpty { Hint(text.isEmpty ? "Cards appear here as you paste." : "No cards found. Try a different separator.") }
                         }
                     }
-                    if !result.skipped.isEmpty {
+                    if let onLink, csvCards == nil, LinkReader.isOnlyLink(text) {
+                        DockCard(padding: 12) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("That’s a link", systemImage: "link").font(.subheadline.weight(.semibold))
+                                Hint("CardDock can open it and get the cards from the page, like a Quizlet set or a Gizmos lesson.")
+                                Button { onLink(text.trimmed) } label: { Label("Get Cards from This Link", systemImage: "arrow.down.doc") }.buttonStyle(PrimaryButtonStyle())
+                            }
+                        }
+                    } else if !result.skipped.isEmpty {
                         Label("\(result.skipped.count) \(result.skipped.count == 1 ? "line has" : "lines have") no separator and will be left out, like “\(result.skipped[0].prefix(40))”.", systemImage: "info.circle")
                             .font(.caption).foregroundStyle(DockStyle.muted).fixedSize(horizontal: false, vertical: true)
                     }
