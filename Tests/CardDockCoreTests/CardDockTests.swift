@@ -91,6 +91,17 @@ final class CardDockTests: XCTestCase {
         XCTAssertTrue(session.isFinished)
     }
 
+    func testLinkImport() throws {
+        let link = try XCTUnwrap(LinkReader.link(in: "quizlet.com/123456789/cells-flash-cards/"))
+        XCTAssertEqual(LinkReader.route(for: link), .page(link, site: .quizlet))
+        let table = PageSnapshot(url: "https://a.com", tables: [[["Term", "Definition"], ["uno", "one"], ["dos", "two"]]])
+        XCTAssertEqual(LinkReader.read(table, site: .web)?.cards.map(\.term), ["uno", "dos"])
+        let lesson = GizmosLesson(title: "Cell Structure", terms: ["cell wall", "vacuole"], sheets: [])
+        let sheet = "\t•\tCell wall – the rigid, porous outer layer of a plant cell.\n\t•\tExample: a plant cell\n\t•\tVacuole – a vesicle that stores water."
+        XCTAssertEqual(LinkReader.gizmos(lesson, sheet: sheet)?.cards.map(\.term), ["Cell wall", "Vacuole"])
+        XCTAssertNotNil(LinkReader.blocker(PageSnapshot(url: "https://quizlet.com/1/x/", title: "Just a moment...")))
+    }
+
     func testDropClearsAndEnds() {
         var game = DropGame(cards: [Card(term: "uno", definition: "one"), Card(term: "dos", definition: "two")], answerWith: .term, seed: 4)
         _ = game.tick(0.02)

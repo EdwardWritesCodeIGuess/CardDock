@@ -1,6 +1,6 @@
 # CardDock
 
-A native Mac flashcard app. Make decks of terms and definitions, then study them six ways: flip through flashcards, learn them in adaptive rounds, take a graded practice test, race the clock in Match, spell what you hear, or type fast enough to stop falling cards in Drop. It works with [StudyDock](https://github.com/EdwardWritesCodeIGuess/StudyDock): open any quiz or test there and choose **Study Flashcards**.
+A native Mac flashcard app. Make decks of terms and definitions (or paste a link to a Quizlet set, a Gizmos lesson, or another page and get its cards), then study them six ways: flip through flashcards, learn them in adaptive rounds, take a graded practice test, race the clock in Match, spell what you hear, or type fast enough to stop falling cards in Drop. It works with [StudyDock](https://github.com/EdwardWritesCodeIGuess/StudyDock): open any quiz or test there and choose **Study Flashcards**.
 
 ## Install
 
@@ -39,6 +39,14 @@ That downloads CardDock, puts it in Applications, and opens it.
 
 - **Type them.** ⌘N, then fill in term and definition. Tab moves between boxes and ⌘Return adds a card.
 - **Paste a list.** ⇧⌘I. One card per line, with term and definition split by a tab, a dash, a colon, or `=`. You can also set your own separator, or put each card on its own paragraph. A preview shows the cards before you add them. Lists copied from a spreadsheet, or exported as text from another flashcard app, paste straight in.
+- **From a link.** ⇧⌘L, or **Import › From a Link…**. Paste a link and CardDock gets the cards from the page:
+  - **Quizlet**: a set's link (the one with a number in it, like `quizlet.com/123456789/…`). Every card comes in, in order. Cards that are only a picture are left out, with a note saying how many.
+  - **Gizmos**: any link to a Gizmo. CardDock opens its lesson page, reads the vocabulary words, and gets their definitions from the Gizmo's vocabulary sheet, leaving out the examples.
+  - **Knowt** flashcard sets, and **Kahoot** quizzes (each question becomes a card with its right answer; polls and info slides are left out).
+  - **Google Docs and Sheets** shared with anyone who has the link, and links straight to Word, PDF, text, or CSV files.
+  - **Any other page**: flashcard data the page publishes for search engines, a table, a glossary, or lines like "mitosis – cell division". Worksheet labels like "Name:" or "Example:" are skipped.
+
+  A preview shows the cards and a title; click a card to leave it out. Pages open inside CardDock, out of sight. If a site wants you to sign in or prove you're a person (Quizlet sometimes shows "Press & Hold"), the page appears in the sheet so you can do it, and CardDock carries on by itself. A link pasted into **Paste a List** offers to do the same.
 - **Open a file.** `.txt`, `.tsv`, or `.csv`.
 - **From StudyDock.** Study Flashcards on an item with no deck offers a new deck pre-filled from the item's notes and attached files.
 - **Keep a picture beside you.** Drop pictures (a periodic table, a map, a diagram) anywhere on the deck editor, or click **Add Pictures…**. They float in the editor's bottom-right corner while you type cards: swipe or use the arrows to move between them, click one to see it large (pinch, double-click, or ⌘+ / ⌘− to zoom), or fold the shelf away. They're saved with the deck in CardDock's library.
@@ -64,7 +72,7 @@ Walkthrough, edge cases, and what happens behind each button: [HOW-IT-WORKS.md](
 
 | Shortcut | Action |
 |---|---|
-| ⌘N / ⇧⌘I | New deck / new deck from pasted text |
+| ⌘N / ⇧⌘I / ⇧⌘L | New deck / new deck from pasted text / new deck from a link |
 | ⌘E | Edit the open deck |
 | ⌥⌘1 – ⌥⌘6 | Flashcards, Learn, Test, Match, Spell, Drop |
 | ⌘1 / ⌘2 | All decks / decks for StudyDock |
@@ -77,7 +85,7 @@ Walkthrough, edge cases, and what happens behind each button: [HOW-IT-WORKS.md](
 
 ## Privacy
 
-Decks and reference pictures stay on your Mac, in CardDock's sandboxed library. Nothing is uploaded, and the app has no network access. Read-aloud uses macOS's built-in voices, and hints use Apple Intelligence's on-device model. The list of what's coming up that StudyDock sends holds only titles, classes, kinds, and dates, never notes.
+Decks and reference pictures stay on your Mac, in CardDock's sandboxed library. Nothing is uploaded. CardDock only goes online when you import from a link: it opens that page (and, for a Gizmo, its vocabulary sheet), the way a browser would, and nothing else. Sign-ins and "are you a person" checks done in the import sheet are remembered inside CardDock's sandbox, like a browser's cookies. Read-aloud uses macOS's built-in voices, and hints use Apple Intelligence's on-device model. The list of what's coming up that StudyDock sends holds only titles, classes, kinds, and dates, never notes.
 
 ## Building from source
 
@@ -93,11 +101,11 @@ bash Scripts/check-core.sh   # run the behavior checks
 
 Layout:
 
-- `Sources/CardDockCore`: models, importer, answer grading, Learn rounds, built-in hints and explanations (`Coach.swift`), test builder, Match and its leaderboard, deck suggestions (`Advice.swift`), and the StudyDock link contract. No UI.
+- `Sources/CardDockCore`: models, importer, reading cards from links (`LinkImport.swift`), answer grading, Learn rounds, built-in hints and explanations (`Coach.swift`), test builder, Match and its leaderboard, deck suggestions (`Advice.swift`), and the StudyDock link contract. No UI.
 - `Sources/CardDockApp`: SwiftUI screens and themes.
 - `Scripts`: the build script, behavior checks, and icon drawing (`swift Scripts/make-icon.swift <folder>.iconset && iconutil -c icns <folder>.iconset -o Resources/CardDock.icns`).
 
-To look around with sample decks that never touch your library: `open build/CardDock.app --args --demo`. To save a PNG of every screen: `open build/CardDock.app --args --demo --render-all <folder inside the app's container>`. To see what links from StudyDock do: `--demo --trace <folder>` (see [HOW-IT-WORKS.md](HOW-IT-WORKS.md#checking-it-yourself)).
+To look around with sample decks that never touch your library: `open build/CardDock.app --args --demo`. To save a PNG of every screen: `open build/CardDock.app --args --demo --render-all <folder inside the app's container>`. To see what links from StudyDock do: `--demo --trace <folder>` (see [HOW-IT-WORKS.md](HOW-IT-WORKS.md#checking-it-yourself)). Add `--link <url>` to import from a link at launch; the result goes in `link.log`.
 
 ### Releasing
 

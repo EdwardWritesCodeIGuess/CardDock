@@ -32,8 +32,11 @@ struct MainWindow: View {
             .animation(.easeOut(duration: 0.2), value: app.toast)
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button { app.newDeck(importing: true) } label: { Label("Import", systemImage: "square.and.arrow.down") }
-                        .help("New deck from pasted text (⇧⌘I)")
+                    Menu {
+                        Button { app.newDeck(importing: true) } label: { Label("Paste a List…", systemImage: "doc.on.clipboard") }
+                        Button { app.newDeck(fromLink: "") } label: { Label("From a Link…", systemImage: "link") }
+                    } label: { Label("Import", systemImage: "square.and.arrow.down") }
+                        .help("New deck from pasted text (⇧⌘I) or from a link to Quizlet, Gizmos, or another site (⇧⌘L)")
                     Button { app.newDeck() } label: { Label("New Deck", systemImage: "plus") }.help("New deck (⌘N)")
                 }
             }
@@ -132,10 +135,14 @@ enum Preview {
         return args[index + 1]
     }
     static var page: String? { value("--page") }
+    /// Sample mode only: a finished link import to show, so pictures never depend on a website.
+    static var linkSample: (link: String, result: LinkResult)?
 
     static func apply(to app: AppState, store: DeckStore) {
         guard store.demo else { return }
         configure(page, app: app, store: store)
+        // `--demo --trace <folder> --link <url>`: import from a link at launch (results in link.log).
+        if traceFolder != nil, let link = value("--link") { app.newDeck(fromLink: link) }
         guard let path = value("--snapshot") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
             guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") ?? false }) else { NSApp.terminate(nil); return }
@@ -161,18 +168,31 @@ extension Preview {
     private static var traced = 0
 
     /// Trace mode only: `carddock://debug/snap` takes pictures, `debug/cancel` closes sheets as
-    /// Cancel would, and `debug/send?url=…` sends a link to StudyDock the way the buttons do.
+    /// Cancel would, `debug/send?url=…` sends a link to StudyDock the way the buttons do, and
+    /// `debug/link?url=…` imports from a link as New Deck from Link would (results in link.log).
     static func debug(_ url: URL, app: AppState, store: DeckStore) -> Bool {
         guard traceFolder != nil, url.host == "debug" else { return false }
+        let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value
         switch url.lastPathComponent {
         case "cancel": app.editing = nil; app.offer = nil; app.scheduling = nil
+        case "link": if let value { app.newDeck(fromLink: value) }
         case "send":
-            if let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value,
-               let link = URL(string: text) { app.openInStudyDock(link) }
+            if let text = value, let link = URL(string: text) { app.openInStudyDock(link) }
         default: break
         }
         trace(url, store: store, app: app)
         return true
+    }
+
+    /// Trace mode only: saves a picture of each open window and sheet now.
+    static func snapWindows(_ name: String) {
+        guard let folder = traceFolder else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (index, window) in NSApp.windows.filter({ $0.isVisible && $0.frame.width > 300 }).enumerated() {
+            guard let view = window.contentView?.superview ?? window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name)-\(index).png"))
+        }
     }
 
     static func trace(_ url: URL, store: DeckStore, app: AppState? = nil) {
@@ -204,7 +224,7 @@ extension Preview {
         }
     }
 
-    static let pages = ["all", "deck", "flashcards", "learn", "learn-hint", "learn-wrong", "test", "match", "match-board", "spell", "spell-miss", "drop", "drop-play", "flasher", "flasher-wrong", "flasher-right", "flasher-idle", "flasher-live", "editor", "editor-pictures", "editor-enlarged", "import", "offer", "schedule", "studydock", "settings"]
+    static let pages = ["all", "deck", "flashcards", "learn", "learn-hint", "learn-wrong", "test", "match", "match-board", "spell", "spell-miss", "drop", "drop-play", "flasher", "flasher-wrong", "flasher-right", "flasher-idle", "flasher-live", "editor", "editor-pictures", "editor-enlarged", "import", "link", "link-start", "offer", "schedule", "studydock", "settings"]
 
     static func configure(_ page: String?, app: AppState, store: DeckStore) {
         let first = store.decks.first
@@ -224,6 +244,18 @@ extension Preview {
             app.previewVariant = page == "learn-hint" ? "hint" : "wrong"
         case "match-board": app.deckID = first?.id; app.mode = .match; app.previewPlay = true
         case "import": app.newDeck(importing: true)
+        case "link-start": app.newDeck(fromLink: "")
+        case "link":
+            linkSample = (link: "https://quizlet.com/123456789/cell-organelles-flash-cards/", result: LinkResult(title: "Cell Organelles", cards: [
+                Card(term: "Ribosomes", definition: "small round structures that make proteins"),
+                Card(term: "Cell membrane", definition: "a thin layer around the cytoplasm of a cell that controls what goes in and out"),
+                Card(term: "Nucleus", definition: "the control center of the cell; holds the DNA"),
+                Card(term: "Mitochondria", definition: "the powerhouse of the cell; turns food into energy"),
+                Card(term: "Chloroplast", definition: "where photosynthesis happens in plant cells"),
+                Card(term: "Golgi apparatus", definition: "packages and ships proteins"),
+                Card(term: "Lysosome", definition: "breaks down waste with digestive enzymes"),
+            ], source: "Quizlet", notes: ["1 card has only a picture on one side, so it was left out."]))
+            app.newDeck(fromLink: linkSample?.link)
         case "offer":
             app.offer = StudyDockOffer(item: StudyDockItem(id: UUID(), title: "Chapter 5 quiz", subject: "History", kind: "quiz", due: Date().addingTimeInterval(86400 * 3)),
                                        source: "Study these terms:\n- Magna Carta - 1215 charter limiting the king's power\n- Feudalism: land-for-service system\n- Black Death — plague pandemic of 1347–1351\nBring a pencil.")
@@ -283,6 +315,7 @@ extension Preview {
             let page = remaining.removeFirst()
             let store = DeckStore(demo: true), app = AppState()
             TrenchcoatGuy.preview = nil
+            linkSample = nil
             configure(page, app: app, store: store)
             let root = Themed { MainWindow() }.environmentObject(store).environmentObject(app).frame(width: 1160, height: 800)
             let window = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 1160, height: 800), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -290,7 +323,9 @@ extension Preview {
             window.orderFrontRegardless()
             keep.append(window)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                let target = window.attachedSheet ?? window
+                // The innermost sheet, such as Paste a List on top of the deck editor.
+                var target = window
+                while let sheet = target.attachedSheet { target = sheet }
                 if let view = target.contentView?.superview ?? target.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: bitmap)
                     let url = URL(fileURLWithPath: folder).appendingPathComponent("\(page).png")
@@ -430,10 +465,11 @@ struct LibraryPage: View {
                     Hint("In StudyDock, right-click a quiz or test and choose Study Flashcards. Or open any deck here and click Link to StudyDock.")
                 } else {
                     Text("Make your first deck").font(.headline)
-                    Hint("Type cards one by one, or paste a list where each line is a term and a definition separated by a tab, a dash, or a colon. Exports from other flashcard apps paste straight in.")
+                    Hint("Type cards one by one, paste a list where each line is a term and a definition separated by a tab, a dash, or a colon, or paste a link to a Quizlet set, a Gizmos lesson, or another page with terms.")
                     HStack {
                         Button { app.newDeck() } label: { Label("New deck", systemImage: "plus") }.buttonStyle(PrimaryButtonStyle())
                         Button { app.newDeck(importing: true) } label: { Label("Paste a list", systemImage: "doc.on.clipboard") }.buttonStyle(SecondaryButtonStyle())
+                        Button { app.newDeck(fromLink: "") } label: { Label("From a link", systemImage: "link") }.buttonStyle(SecondaryButtonStyle())
                     }
                 }
             }
