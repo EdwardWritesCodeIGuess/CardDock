@@ -12,8 +12,8 @@ struct StudyDockOfferView: View {
     private var candidates: [Deck] {
         let subject = offer.item.subject
         return store.decks.sorted { a, b in
-            let aMatch = !subject.isEmpty && a.subject.caseInsensitiveCompare(subject) == .orderedSame
-            let bMatch = !subject.isEmpty && b.subject.caseInsensitiveCompare(subject) == .orderedSame
+            let aMatch = ClassName.same(a.subject, subject)
+            let bMatch = ClassName.same(b.subject, subject)
             return aMatch != bMatch ? aMatch : a.updatedAt > b.updatedAt
         }
     }
@@ -161,6 +161,7 @@ struct SettingsPage: View {
     @AppStorage("speakTerms") private var speakTerms = false
     @AppStorage(TrenchcoatGuy.settingKey) private var trenchcoat = false
     @AppStorage(TrenchcoatGuy.soundKey) private var trenchcoatSounds = true
+    @AppStorage(StudyCoach.settingKey) private var coachAI = true
 
     var body: some View {
         ScrollView {
@@ -186,6 +187,12 @@ struct SettingsPage: View {
                         }
                         Hint("Learn, Test, and Flashcards show the other side and ask for this one. You can switch it while studying too.")
                         Toggle("Read each new question aloud", isOn: $speakTerms)
+                        Toggle("Use Apple Intelligence for hints and explanations", isOn: $coachAI)
+                        if let status = StudyCoach.modelStatus {
+                            Hint("\(status) Learn uses its built-in hints and notes instead: word shapes, first letters, ruling out wrong answers, and which card a wrong answer belongs to.")
+                        } else {
+                            Hint("Learn's Hint button and its “why it's wrong” notes are written on this Mac, and nothing is sent anywhere. Every hint is checked so it never gives the answer away. With this off, Learn uses its built-in hints.")
+                        }
                     }
                 }
                 DockCard {
@@ -199,9 +206,11 @@ struct SettingsPage: View {
                             Text(!installed ? "StudyDock isn't installed" : current ? "StudyDock \(StudyDockLauncher.version) is installed" : "StudyDock \(StudyDockLauncher.version) needs an update")
                                 .font(.subheadline.weight(.medium))
                         }
-                        Hint("The apps are separate and keep separate libraries. They pass links back and forth: Study Flashcards in StudyDock opens the right deck here; Link to StudyDock and Plan a Review Session here open StudyDock, where you confirm before anything is saved.")
+                        Hint("The apps are separate and keep separate libraries. They pass links back and forth: Study Flashcards in StudyDock opens the right deck here; Link to StudyDock and Plan a Review Session here open StudyDock, where you confirm before anything is saved. All Decks asks StudyDock what's coming up to suggest which decks to make.")
                         if installed && !current {
-                            Hint("This StudyDock is from before CardDock. It can open items, but linking decks and adding review sessions need StudyDock 2.1 or later.")
+                            Hint(StudyDockLauncher.linkVersion >= 1
+                                 ? "This StudyDock links decks fine, but suggesting decks from what's coming up needs StudyDock 2.2 or later."
+                                 : "This StudyDock is from before CardDock. It can open items, but linking decks and adding review sessions need StudyDock 2.1 or later, and deck suggestions need 2.2.")
                         }
                         if !installed || !current {
                             Button(installed ? "Update StudyDock" : "Get StudyDock") { NSWorkspace.shared.open(StudyDockLauncher.downloadPage) }.buttonStyle(SecondaryButtonStyle())

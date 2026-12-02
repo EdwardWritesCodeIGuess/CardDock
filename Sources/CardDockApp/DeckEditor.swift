@@ -10,6 +10,15 @@ struct DeckEditor: View {
     @State private var deck: Deck
     @State private var importing = false
     @FocusState private var focused: Field?
+    /// Pictures stored while this editor was open. If you cancel, they're deleted again.
+    @State private var added: [ReferenceImage] = []
+    @State private var saved = false
+    @State private var choosingPictures = false
+    @State private var dropping = false
+    @State private var shelfIndex = 0
+    @State private var shelfFolded = false
+    @State private var enlarged: Int?
+    @State private var pictureNote: String?
 
     enum Field: Hashable { case title, term(UUID), definition(UUID) }
 
@@ -20,6 +29,7 @@ struct DeckEditor: View {
     }
 
     private var filled: Int { deck.cards.filter { !$0.isBlank }.count }
+    private var pictures: [ReferenceImage] { deck.references ?? [] }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,6 +37,8 @@ struct DeckEditor: View {
                 Text(request.isNew ? "New deck" : "Edit deck").font(.system(size: 22, weight: .semibold, design: .rounded))
                 Spacer()
                 Button { importing = true } label: { Label("Paste a List…", systemImage: "doc.on.clipboard") }.buttonStyle(SecondaryButtonStyle())
+                Button { choosingPictures = true } label: { Label("Add Pictures…", systemImage: "photo.on.rectangle.angled") }.buttonStyle(SecondaryButtonStyle())
+                    .help("Keep pictures, like a periodic table, floating beside your cards while you write them. You can also drop them anywhere here.")
                 Button { swapSides() } label: { Label("Swap Sides", systemImage: "arrow.left.arrow.right") }.buttonStyle(SecondaryButtonStyle())
                     .help("Swap every term with its definition").disabled(filled == 0)
             }.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 12)
@@ -64,18 +76,50 @@ struct DeckEditor: View {
                         }
                         Button { addCard(proxy) } label: { Label("Add a card", systemImage: "plus").frame(maxWidth: .infinity) }
                             .buttonStyle(SecondaryButtonStyle()).keyboardShortcut(.return, modifiers: .command)
-                    }.padding(.horizontal, 22).padding(.bottom, 16)
+                    }
+                    .padding(.horizontal, 22)
+                    // Room to scroll the last cards out from under the floating pictures.
+                    .padding(.bottom, pictures.isEmpty ? 16 : shelfFolded ? 56 : ReferenceShelf.pictureHeight + 110)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !pictures.isEmpty {
+                    ReferenceShelf(images: pictures, url: store.referenceURL, index: $shelfIndex, folded: $shelfFolded,
+                                   enlarge: { enlarged = $0 }, remove: removePicture, add: { choosingPictures = true })
+                        .padding(.trailing, 18).padding(.bottom, 14)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
             Divider()
             HStack {
-                Text(filled == 0 ? "Add at least one card." : "\(filled) \(filled == 1 ? "card" : "cards")").font(.caption).foregroundStyle(DockStyle.muted)
+                if let pictureNote { Text(pictureNote).font(.caption).foregroundStyle(DockStyle.warning) }
+                else { Text(filled == 0 ? "Add at least one card." : "\(filled) \(filled == 1 ? "card" : "cards")").font(.caption).foregroundStyle(DockStyle.muted) }
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
+                Button("Cancel") { dismiss() }.keyboardShortcut(enlarged == nil ? .cancelAction : nil).buttonStyle(SecondaryButtonStyle())
                 Button(request.isNew ? "Create Deck" : "Save") { save() }.keyboardShortcut("s", modifiers: .command)
                     .buttonStyle(PrimaryButtonStyle()).disabled(deck.title.trimmed.isEmpty)
             }.padding(.horizontal, 22).padding(.vertical, 14)
         }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 14).stroke(DockStyle.accent, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+                    .background(DockStyle.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(Label("Drop pictures to keep them beside your cards", systemImage: "photo.on.rectangle.angled")
+                        .font(.headline).padding(14).background(DockStyle.card, in: Capsule()).foregroundStyle(DockStyle.accent))
+                    .padding(8).allowsHitTesting(false)
+            }
+        }
+        .overlay {
+            if enlarged != nil { ReferenceViewer(images: pictures, url: store.referenceURL, index: $enlarged) }
+        }
+        .animation(.easeOut(duration: 0.18), value: enlarged == nil)
+        .animation(.easeOut(duration: 0.2), value: pictures.count)
+        .onDrop(of: [.fileURL, .image], isTargeted: $dropping, perform: drop)
+        .fileImporter(isPresented: $choosingPictures, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            for url in urls { addPicture(url) }
+        }
+        .onDisappear { if !saved { store.discardReferences(added) } }
         .dockSheet(width: 760, height: 720, minWidth: 700, minHeight: 600)
         .sheet(isPresented: $importing) {
             ImportSheet { cards in
@@ -84,7 +128,10 @@ struct DeckEditor: View {
                 if deck.cards.isEmpty { deck.cards = [Card(term: "", definition: "")] }
             }
         }
-        .onAppear { if deck.title.isEmpty && !importing { focused = .title } }
+        .onAppear {
+            if deck.title.isEmpty && !importing { focused = .title }
+            if app.previewVariant == "enlarge" { enlarged = 0; app.previewVariant = "" }
+        }
     }
 
     private func row(index: Int, card: Card) -> some View {
@@ -132,8 +179,56 @@ struct DeckEditor: View {
         }
     }
 
+    // MARK: Pictures
+
+    private func drop(_ providers: [NSItemProvider]) -> Bool {
+        var accepted = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in addPicture(url) }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                accepted = true
+                let name = provider.suggestedName ?? "Picture"
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data else { return }
+                    Task { @MainActor in addPicture(data: data, name: name) }
+                }
+            }
+        }
+        return accepted
+    }
+
+    private func addPicture(_ url: URL) {
+        guard let picture = store.importReference(from: url) else { pictureNote = "“\(url.lastPathComponent)” isn't a picture CardDock can show."; return }
+        keep(picture)
+    }
+
+    private func addPicture(data: Data, name: String) {
+        guard let picture = store.importReference(data: data, name: name) else { pictureNote = "That picture couldn't be read."; return }
+        keep(picture)
+    }
+
+    private func keep(_ picture: ReferenceImage) {
+        added.append(picture)
+        deck.references = pictures + [picture]
+        shelfIndex = pictures.count - 1; shelfFolded = false; pictureNote = nil
+    }
+
+    private func removePicture(_ picture: ReferenceImage) {
+        deck.references = pictures.filter { $0.id != picture.id }
+        if deck.references?.isEmpty == true { deck.references = nil }
+    }
+
     private func save() {
+        let before = (store.deck(deck.id)?.references ?? []) + added
         guard store.save(deck) else { return }
+        saved = true
+        // Pictures taken off the shelf are deleted once the deck no longer uses them.
+        store.discardReferences(before.filter { old in !pictures.contains { $0.id == old.id } })
         if request.isNew { app.open(deck.id) }
         app.flash(request.isNew ? "Made “\(deck.title.trimmed)”" : "Saved")
         dismiss()

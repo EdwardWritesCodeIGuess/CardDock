@@ -23,14 +23,27 @@ public enum CardDockRequest: Equatable, Sendable {
     /// `carddock://link?deck=<deck-id>&task=<id>&title=…&subject=…&kind=…&due=…&theme=…`
     /// StudyDock's answer after you pick which item a deck is for.
     case link(deck: UUID, item: StudyDockItem, theme: String?)
+    /// `carddock://upcoming?items=<JSON>`: StudyDock's answer to `studydock://upcoming`, the
+    /// quizzes, tests, and projects coming up. Used to suggest which decks to make or study.
+    case upcoming([UpcomingItem])
 }
 
 public enum StudyDockBridge {
     public static let scheme = "carddock"
     public static let studyDockScheme = "studydock"
-    /// The contract version `add` and `pick` need. StudyDock declares the version it understands as
-    /// `CardDockLinkVersion` in its Info.plist; StudyDock 2.0 has none and ignores those links.
-    public static let linkVersion = 1
+    /// The contract version this CardDock speaks. StudyDock declares the version it understands as
+    /// `CardDockLinkVersion` in its Info.plist; StudyDock 2.0 has none. See `minimumVersion(for:)`.
+    public static let linkVersion = 2
+
+    /// The StudyDock link version each `studydock://` action needs: `task` works with every
+    /// StudyDock 2, `add` and `pick` need 1 (StudyDock 2.1), `upcoming` and `cards` need 2 (2.2).
+    public static func minimumVersion(for action: String) -> Int {
+        switch action.lowercased() {
+        case "task": return 0
+        case "add", "pick": return 1
+        default: return 2
+        }
+    }
     /// Longest text accepted from a link. Anything past it is ignored.
     public static let sourceLimit = 40_000
 
@@ -56,11 +69,30 @@ public enum StudyDockBridge {
         case "link":
             guard let deck = query["deck"].flatMap(UUID.init(uuidString:)), let item = item() else { return nil }
             return .link(deck: deck, item: item, theme: theme)
+        case "upcoming":
+            guard let items = query["items"].flatMap(UpcomingItem.decodeList) else { return nil }
+            return .upcoming(items)
         default: return nil
         }
     }
 
+    /// StudyDock 2.2 also sends what's coming up with `study` and `link`, as an `upcoming` field in
+    /// the same format as `carddock://upcoming`. Nil when the link doesn't carry it.
+    public static func upcoming(in url: URL) -> [UpcomingItem]? {
+        guard url.scheme?.lowercased() == scheme else { return nil }
+        let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "upcoming" }?.value
+        return value.flatMap(UpcomingItem.decodeList)
+    }
+
     // MARK: Links into StudyDock
+
+    /// `studydock://upcoming` asks StudyDock what's coming up. StudyDock answers with
+    /// `carddock://upcoming` and shows nothing.
+    public static func upcomingRequest() -> URL { URL(string: "\(studyDockScheme)://upcoming")! }
+
+    /// `studydock://cards?task=<id>` asks StudyDock to send that item's Study Flashcards link, which
+    /// carries its notes and file text for a new deck.
+    public static func cards(task: UUID) -> URL { build(studyDockScheme, "cards", ["task": task.uuidString]) }
 
     /// `studydock://task/<id>` opens that item in StudyDock (supported since StudyDock 2.0).
     public static func task(_ id: UUID) -> URL { URL(string: "\(studyDockScheme)://task/\(id.uuidString)")! }
@@ -80,11 +112,12 @@ public enum StudyDockBridge {
     }
 
     /// The study link StudyDock sends. Here so the contract is tested from both sides.
-    public static func study(_ item: StudyDockItem, source: String? = nil, theme: String? = nil) -> URL {
+    public static func study(_ item: StudyDockItem, source: String? = nil, theme: String? = nil, upcoming: [UpcomingItem]? = nil) -> URL {
         var fields = ["task": item.id.uuidString, "title": item.title, "subject": item.subject, "kind": item.kind]
         if let due = item.due { fields["due"] = stamp(due) }
         if let source, !source.isEmpty { fields["source"] = String(source.prefix(sourceLimit)) }
         if let theme { fields["theme"] = theme }
+        if let upcoming { fields["upcoming"] = UpcomingItem.encodeList(upcoming) }
         return build(scheme, "study", fields)
     }
 

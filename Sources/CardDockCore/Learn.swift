@@ -9,6 +9,16 @@ public struct LearnQuestion: Equatable, Sendable {
     public var isWritten: Bool { format == .written }
 }
 
+/// Why Learn is showing a card you've already seen, so it can say so.
+public enum Redeal: Equatable, Sendable {
+    /// You missed it earlier in this round, so it's back for another try.
+    case missedEarlier
+    /// You missed it last round.
+    case missedLastRound
+    /// You picked it out of a list; now it's asked as a typed answer.
+    case nowTyped
+}
+
 /// Adaptive study in short rounds. Each card is first asked as multiple choice; once you pick the
 /// right answer it comes back as a typed question. A card is done for the session when you type it
 /// correctly. Misses are asked again later in the same round.
@@ -23,6 +33,10 @@ public struct LearnSession: Sendable {
     private var stage: [UUID: Int] = [:]          // 0 = multiple choice, 1 = typed, 2 = done
     private var requeued: Set<UUID> = []
     private var lastRound: [UUID] = []
+    private var seenThisRound: [UUID: Int] = [:]
+    private var carried: Set<UUID> = []
+    private var missed: Set<UUID> = []
+    private var choiceRight: Set<UUID> = []
     private let cards: [UUID: Card]
     private var rng: SeededGenerator
 
@@ -49,8 +63,9 @@ public struct LearnSession: Sendable {
     /// Starts the next round: unfinished cards from the last round, topped up with new ones.
     public mutating func startRound() {
         guard !isFinished else { queue = []; return }
-        roundNumber += 1; roundCorrect = 0; roundAsked = 0; requeued = []
+        roundNumber += 1; roundCorrect = 0; roundAsked = 0; requeued = []; seenThisRound = [:]
         var next = lastRound.filter { (stage[$0] ?? 2) < 2 }
+        carried = Set(next)
         for id in order where next.count < roundSize && (stage[id] ?? 2) < 2 && !next.contains(id) { next.append(id) }
         queue = next; lastRound = next
     }
@@ -67,10 +82,14 @@ public struct LearnSession: Sendable {
         queue.removeFirst()
         roundAsked += 1
         let id = question.cardID
+        seenThisRound[id, default: 0] += 1
         if correct {
             roundCorrect += 1
             stage[id] = min(2, (stage[id] ?? 0) + 1)
+            if !question.isWritten { choiceRight.insert(id) }
+            missed.remove(id)   // Only a card whose latest answer was wrong counts as missed.
         } else {
+            missed.insert(id)
             stage[id] = max(0, (stage[id] ?? 0) - (question.isWritten ? 0 : 1))
             if !requeued.contains(id) { requeued.insert(id); queue.append(id) }
         }
@@ -82,6 +101,15 @@ public struct LearnSession: Sendable {
         if let index = queue.lastIndex(of: id), requeued.contains(id) { queue.remove(at: index); requeued.remove(id) }
         roundCorrect += 1
         stage[id] = 2
+        missed.remove(id)
+    }
+
+    /// Why this card is being shown again, or nil the first time you see it.
+    public func redeal(for id: UUID) -> Redeal? {
+        if (seenThisRound[id] ?? 0) > 0 { return .missedEarlier }
+        if carried.contains(id) && missed.contains(id) { return .missedLastRound }
+        if stage[id] == 1 && choiceRight.contains(id) { return .nowTyped }
+        return nil
     }
 
     private mutating func choices(for card: Card) -> [String] {
