@@ -278,13 +278,23 @@ struct LearnView: View {
     @EnvironmentObject private var app: AppState
     @AppStorage("answerWith") private var answerWith = Side.definition.rawValue
     @AppStorage("speakTerms") private var speakTerms = false
+    @AppStorage(StudyCoach.settingKey) private var coachAI = true
     @State private var scope: Scope = .due
     @State private var session = LearnSession(cards: [])
     @State private var question: LearnQuestion?
+    @State private var redeal: Redeal?
     @State private var typed = ""
     @State private var feedback: Feedback?
     @State private var asked = 0
     @State private var right = 0
+    /// Multiple-choice answers ruled out, by shift-click or by a hint.
+    @State private var ruledOut: Set<Int> = []
+    @State private var hints: [ShownHint] = []
+    @State private var hintStep = 0
+    @State private var hintLoading = false
+    @State private var explaining = false
+    /// Changes with every question so a slow AI reply for an old one is dropped.
+    @State private var turn = UUID()
     @FocusState private var typing: Bool
     @Environment(\.flasher) private var flasher
 
@@ -300,7 +310,21 @@ struct LearnView: View {
             }
         }
     }
-    struct Feedback { var correct: Bool; var note: String?; var chosen: Int?; var typed: String? }
+    struct Feedback {
+        var correct: Bool
+        var note: String?
+        var chosen: Int?
+        var typed: String?
+        /// A certain, built-in reason the answer was wrong.
+        var why: String?
+        /// Apple Intelligence's explanation, when it has one.
+        var coach: String?
+        var hinted = false
+    }
+    struct ShownHint: Equatable { var text: String; var fromAI: Bool }
+    enum HintStep { case ai, text(String), ruleOut }
+
+    private var live: Deck { store.deck(deck.id) ?? deck }
 
     var body: some View {
         VStack(spacing: 18) {
@@ -318,16 +342,19 @@ struct LearnView: View {
             }.controlSize(.small)
             ProgressBar(done: session.done, halfway: session.halfway, total: session.total)
 
-            if session.total == 0 {
-                Hint("No cards in this selection.")
-            } else if session.isFinished && question == nil {
-                finishedView
-            } else if session.roundOver && question == nil {
-                roundSummary
-            } else if let question {
-                questionView(question)
-            }
-            Spacer(minLength: 0)
+            ScrollView {
+                Group {
+                    if session.total == 0 {
+                        Hint("No cards in this selection.")
+                    } else if session.isFinished && question == nil {
+                        finishedView
+                    } else if session.roundOver && question == nil {
+                        roundSummary
+                    } else if let question {
+                        questionView(question)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
+            }.scrollBounceBehavior(.basedOnSize)
         }
         .padding(28).frame(maxWidth: 820)
         .onAppear {
@@ -335,13 +362,25 @@ struct LearnView: View {
             else { scope = deck.dueCards().isEmpty ? .all : .due }
             app.learnToday = false
             begin()
+            if app.previewPlay { preview() }
         }
     }
 
+    /// Sample mode only: show hints and a ruled-out answer, or a wrong answer and why.
+    private func preview() {
+        app.previewPlay = false
+        guard let q = question, case .choice(let options) = q.format else { return }
+        if app.previewVariant == "hint" {
+            redeal = .missedEarlier
+            takeHint(q); takeHint(q)
+            if let mine = options.indices.last(where: { options[$0] != q.answer && !ruledOut.contains($0) }) { ruledOut.insert(mine) }
+        } else if let wrong = options.firstIndex(where: { $0 != q.answer }) { choose(q, wrong, options) }
+    }
+
     private func cards(_ scope: Scope) -> [Card] {
-        let all = (store.deck(deck.id) ?? deck).cards
+        let all = live.cards
         switch scope {
-        case .today: return (store.deck(deck.id) ?? deck).todaysCards()
+        case .today: return live.todaysCards()
         case .due: return all.filter { $0.progress.mastery < .mastered || $0.progress.isDue() }
         case .all: return all
         case .starred: return all.filter(\.starred)
@@ -351,53 +390,167 @@ struct LearnView: View {
     private func begin() {
         session = LearnSession(cards: cards(scope), answerWith: Side(rawValue: answerWith) ?? .definition)
         session.startRound()
-        feedback = nil; typed = ""
-        question = session.current()
-        speak()
+        show(session.current())
+    }
+
+    /// Puts up the next question with a clean slate: no hints, nothing ruled out.
+    private func show(_ next: LearnQuestion?) {
+        feedback = nil; typed = ""; ruledOut = []; hints = []; hintStep = 0; hintLoading = false; explaining = false
+        turn = UUID()
+        question = next
+        redeal = next.flatMap { session.redeal(for: $0.cardID) }
+        if next != nil { speak() }
     }
 
     private func questionView(_ q: LearnQuestion) -> some View {
         VStack(alignment: .leading, spacing: 18) {
+            if let redeal { RedealBanner(redeal: redeal).transition(.move(edge: .top).combined(with: .opacity)) }
             DockCard(padding: 24) {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
+                    HStack(spacing: 8) {
                         SectionLabel(q.isWritten ? "Type the \(session.answerWith.rawValue)" : "Choose the \(session.answerWith.rawValue)")
                         Spacer()
+                        hintButton(q)
                         Button { Speaker.shared.say(q.prompt) } label: { Image(systemName: "speaker.wave.2") }.buttonStyle(ResponsiveButtonStyle(radius: 6)).foregroundStyle(DockStyle.muted)
+                            .help("Read aloud")
                     }
                     Text(q.prompt).font(.system(size: q.prompt.count > 80 ? 20 : 26, weight: .semibold, design: .rounded)).textSelection(.enabled)
+                    if !hints.isEmpty || hintLoading { hintList }
                 }
             }
             switch q.format {
             case .choice(let options): choices(q, options)
             case .written: written(q)
             }
-            if let feedback, !feedback.correct || q.isWritten { feedbackView(q, feedback) }
+            if let feedback, !feedback.correct || q.isWritten || feedback.hinted { feedbackView(q, feedback) }
+        }
+        .animation(.easeOut(duration: 0.2), value: hints)
+        .animation(.easeOut(duration: 0.2), value: redeal)
+    }
+
+    // MARK: Hints
+
+    /// What each press of Hint gives, weakest first. Apple Intelligence's clue comes first when this
+    /// Mac has it; multiple choice then rules out wrong answers until two are left.
+    private func hintSteps(_ q: LearnQuestion) -> [HintStep] {
+        let builtIn = Coach.builtInHints(for: q.answer)
+        let ai = coachAI && StudyCoach.ready
+        switch q.format {
+        case .choice(let options):
+            let first: [HintStep] = ai ? [.ai] : builtIn.prefix(1).map { .text($0) }
+            return first + Array(repeating: .ruleOut, count: max(0, options.count - 2))
+        case .written:
+            return ai ? [.ai] + builtIn.dropFirst().map { .text($0) } : builtIn.map { .text($0) }
         }
     }
 
-    private func choices(_ q: LearnQuestion, _ options: [String]) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-            ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                let isAnswer = option == q.answer
-                let state: OptionState = feedback == nil ? .idle : isAnswer ? .right : feedback?.chosen == index ? .wrong : .dim
-                Button { choose(q, index, options) } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        Text("\(index + 1)").font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(DockStyle.muted)
-                            .frame(width: 22, height: 22).background(DockStyle.paper, in: Circle())
-                        Text(option).font(.system(size: 14)).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-                        if state == .right { Image(systemName: "checkmark.circle.fill").foregroundStyle(DockStyle.good) }
-                        if state == .wrong { Image(systemName: "xmark.circle.fill").foregroundStyle(DockStyle.danger) }
-                    }
-                    .padding(14).frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
-                    .background(DockStyle.card, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(state.color, lineWidth: state == .idle || state == .dim ? 1 : 2))
-                    .opacity(state == .dim ? 0.55 : 1)
+    private func hintButton(_ q: LearnQuestion) -> some View {
+        let steps = hintSteps(q)
+        let left = steps.count - hintStep
+        return Button { takeHint(q) } label: {
+            Label(hintStep == 0 ? "Hint" : "Another hint", systemImage: "lightbulb")
+                .font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 4)
+        }
+        .buttonStyle(ResponsiveButtonStyle(radius: 6)).foregroundStyle(DockStyle.accent)
+        .disabled(feedback != nil || hintLoading || left <= 0)
+        .keyboardShortcut("h", modifiers: [.command, .shift])
+        .help(left <= 0 ? "No more hints for this card" : "A clue that doesn't give the answer away (⇧⌘H). \(left) left.")
+    }
+
+    private var hintList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().padding(.vertical, 2)
+            ForEach(Array(hints.enumerated()), id: \.offset) { _, hint in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: hint.fromAI ? "sparkles" : "lightbulb.fill").font(.caption).foregroundStyle(DockStyle.warning)
+                    Text(hint.text).font(hint.text.contains("_") ? .system(size: 15, design: .monospaced) : .system(size: 14))
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
-                .buttonStyle(ResponsiveButtonStyle(radius: 12)).disabled(feedback != nil)
-                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [])
+            }
+            if hintLoading {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Thinking of a hint…").font(.caption).foregroundStyle(DockStyle.muted) }
             }
         }
+    }
+
+    private func takeHint(_ q: LearnQuestion) {
+        guard feedback == nil, !hintLoading, question == q else { return }
+        let steps = hintSteps(q)
+        guard steps.indices.contains(hintStep) else { return }
+        let step = steps[hintStep]
+        hintStep += 1
+        switch step {
+        case .text(let text): hints.append(ShownHint(text: text, fromAI: false))
+        case .ruleOut:
+            guard case .choice(let options) = q.format,
+                  let index = Coach.ruleOutOrder(options: options, answer: q.answer).first(where: { !ruledOut.contains($0) }) else { return }
+            ruledOut.insert(index)
+            let shown = options[index].count > 70 ? String(options[index].prefix(69)) + "…" : options[index]
+            hints.append(ShownHint(text: "It isn't “\(shown)”.", fromAI: false))
+        case .ai:
+            hintLoading = true
+            let current = turn
+            let previous = hints.map(\.text)
+            Task {
+                let text = await StudyCoach.hint(q, answerWith: session.answerWith, deck: live, previous: previous)
+                guard current == turn else { return }
+                hintLoading = false
+                if let text { hints.append(ShownHint(text: text, fromAI: true)) }
+                else if let fallback = Coach.builtInHints(for: q.answer).first { hints.append(ShownHint(text: fallback, fromAI: false)) }
+            }
+        }
+    }
+
+    // MARK: Answers
+
+    private func choices(_ q: LearnQuestion, _ options: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                    choiceButton(q, options, index: index, option: option)
+                }
+            }
+            if feedback == nil {
+                Text("Shift-click an answer to rule it out. Shift-click it again to bring it back.").font(.caption).foregroundStyle(DockStyle.muted)
+            }
+        }
+    }
+
+    private func choiceButton(_ q: LearnQuestion, _ options: [String], index: Int, option: String) -> some View {
+        let isAnswer = option == q.answer
+        let out = ruledOut.contains(index)
+        let state: OptionState = feedback == nil ? (out ? .dim : .idle) : isAnswer ? .right : feedback?.chosen == index ? .wrong : .dim
+        return Button { choose(q, index, options) } label: {
+            HStack(alignment: .top, spacing: 10) {
+                ZStack {
+                    Text("\(index + 1)").font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(DockStyle.muted).opacity(out && feedback == nil ? 0 : 1)
+                    if out && feedback == nil { Image(systemName: "xmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(DockStyle.danger) }
+                }
+                .frame(width: 22, height: 22).background(DockStyle.paper, in: Circle())
+                Text(option).font(.system(size: 14)).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                    .strikethrough(out && feedback == nil, color: DockStyle.danger.opacity(0.8))
+                if state == .right { Image(systemName: "checkmark.circle.fill").foregroundStyle(DockStyle.good) }
+                if state == .wrong { Image(systemName: "xmark.circle.fill").foregroundStyle(DockStyle.danger) }
+            }
+            .padding(14).frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .background(DockStyle.card, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(state.color, style: StrokeStyle(lineWidth: state == .idle || state == .dim ? 1 : 2, dash: out && feedback == nil ? [5, 4] : []))
+            )
+            .opacity(state == .dim ? (out ? 0.45 : 0.55) : 1)
+        }
+        .buttonStyle(ResponsiveButtonStyle(radius: 12)).disabled(feedback != nil)
+        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [])
+        .help(out ? "Ruled out. Shift-click to bring it back." : "Click to answer. Shift-click to rule it out.")
+        .contextMenu {
+            Button(out ? "Bring Back" : "Rule Out") { toggleRuledOut(index) }.disabled(feedback != nil)
+        }
+    }
+
+    private func toggleRuledOut(_ index: Int) {
+        guard feedback == nil else { return }
+        if ruledOut.contains(index) { ruledOut.remove(index) } else { ruledOut.insert(index) }
     }
 
     private func written(_ q: LearnQuestion) -> some View {
@@ -418,13 +571,17 @@ struct LearnView: View {
 
     private func feedbackView(_ q: LearnQuestion, _ f: Feedback) -> some View {
         DockCard(padding: 16) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 Label(f.correct ? (f.note == nil ? "Correct" : "Correct, nearly exact") : "Not quite", systemImage: f.correct ? "checkmark.circle.fill" : "xmark.circle.fill")
                     .font(.headline).foregroundStyle(f.correct ? DockStyle.good : DockStyle.danger)
                 if let note = f.note { Text(note).font(.subheadline) }
+                if f.correct && f.hinted {
+                    Text("You used a hint, so this counts as right here but won't move the card to Mastered yet.").font(.caption).foregroundStyle(DockStyle.muted)
+                }
                 if !f.correct {
                     if let typed = f.typed, !typed.isEmpty { Text("You wrote: \(typed)").font(.subheadline).foregroundStyle(DockStyle.muted) }
                     Text("Answer: \(q.answer)").font(.subheadline.weight(.semibold)).textSelection(.enabled)
+                    explanation(f)
                 }
                 HStack {
                     if !f.correct && q.isWritten && !(f.typed ?? "").isEmpty {
@@ -437,12 +594,39 @@ struct LearnView: View {
         }
     }
 
+    /// Why the answer was wrong: a certain built-in reason first, then Apple Intelligence's
+    /// explanation. For "Don't know" there's nothing wrong to explain, so it's a way to remember it.
+    @ViewBuilder private func explanation(_ f: Feedback) -> some View {
+        let blank = (f.typed ?? "").isEmpty && f.chosen == nil
+        if f.why != nil || f.coach != nil || explaining {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(blank ? "HOW TO REMEMBER IT" : "WHY IT'S WRONG").font(.system(size: 10, weight: .bold)).tracking(1.1).foregroundStyle(DockStyle.muted)
+                if let why = f.why {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(DockStyle.danger)
+                        Text(why).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let coach = f.coach {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "sparkles").font(.caption).foregroundStyle(DockStyle.warning)
+                        Text(coach).font(.subheadline).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                } else if explaining {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Explaining…").font(.caption).foregroundStyle(DockStyle.muted) }
+                }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(DockStyle.paper, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
     private var roundSummary: some View {
         DockCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Round \(session.roundNumber) done").font(.system(size: 24, weight: .semibold, design: .rounded))
                 Text("\(session.roundCorrect) of \(session.roundAsked) answers right. \(session.done) of \(session.total) cards learned.").foregroundStyle(DockStyle.muted)
-                Button("Next round") { session.startRound(); question = session.current(); speak() }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+                Button("Next round") { session.startRound(); show(session.current()) }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
             }
         }.frame(maxWidth: 560)
     }
@@ -464,9 +648,13 @@ struct LearnView: View {
 
     private func choose(_ q: LearnQuestion, _ index: Int, _ options: [String]) {
         guard feedback == nil, options.indices.contains(index) else { return }
+        // Shift-click marks an answer as definitely wrong instead of choosing it.
+        if NSEvent.modifierFlags.contains(.shift) { toggleRuledOut(index); return }
+        guard !ruledOut.contains(index) else { NSSound.beep(); return }
         let correct = options[index] == q.answer
-        resolve(q, correct: correct, feedback: Feedback(correct: correct, note: nil, chosen: index, typed: nil), written: false)
-        if correct {
+        let why = correct ? nil : Coach.whyWrong(given: options[index], question: q, answerWith: session.answerWith, cards: live.cards)
+        resolve(q, correct: correct, feedback: Feedback(correct: correct, note: nil, chosen: index, typed: nil, why: why, hinted: !hints.isEmpty), written: false, given: options[index])
+        if correct && hints.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { if feedback?.chosen == index && question == q { advance() } }
         }
     }
@@ -475,33 +663,85 @@ struct LearnView: View {
         let grade = AnswerGrader.grade(typed, expected: q.answer)
         var note: String?
         if case .close(let text) = grade { note = text }
-        resolve(q, correct: grade.isRight, feedback: Feedback(correct: grade.isRight, note: note, chosen: nil, typed: typed.trimmed), written: true)
+        let given = typed.trimmed
+        let why = grade.isRight ? nil : Coach.whyWrong(given: given, question: q, answerWith: session.answerWith, cards: live.cards)
+        resolve(q, correct: grade.isRight, feedback: Feedback(correct: grade.isRight, note: note, chosen: nil, typed: given, why: why, hinted: !hints.isEmpty), written: true, given: given)
     }
 
-    private func resolve(_ q: LearnQuestion, correct: Bool, feedback: Feedback, written: Bool) {
+    private func resolve(_ q: LearnQuestion, correct: Bool, feedback: Feedback, written: Bool, given: String) {
         self.feedback = feedback
         session.answer(q, correct: correct)
-        store.record(deck.id, q.cardID, correct: correct, written: written)
+        // A typed answer only masters a card when it came from memory, without a hint.
+        store.record(deck.id, q.cardID, correct: correct, written: written && hints.isEmpty)
         flasher(correct ? .right : .wrong)
         asked += 1; if correct { right += 1 }
         report((right, asked))
+        if !correct { explain(q, given: given) }
+    }
+
+    /// Asks Apple Intelligence why the answer was wrong, without holding up Continue.
+    private func explain(_ q: LearnQuestion, given: String) {
+        guard coachAI && StudyCoach.ready else { return }
+        explaining = true
+        let current = turn
+        let other = Coach.confusedCard(given: given, question: q, answerWith: session.answerWith, cards: live.cards)
+        Task {
+            let text = await StudyCoach.explain(q, given: given, confusedWith: other, answerWith: session.answerWith, deck: live)
+            guard current == turn else { return }
+            explaining = false
+            feedback?.coach = text
+        }
     }
 
     private func overrule(_ q: LearnQuestion) {
         session.overrule(q)
-        store.record(deck.id, q.cardID, correct: true, written: true)
+        store.record(deck.id, q.cardID, correct: true, written: hints.isEmpty)
         flasher(.right)
         right += 1; report((right, asked))
         advance()
     }
 
     private func advance() {
-        feedback = nil; typed = ""
-        question = session.roundOver ? nil : session.current()
-        if question != nil { speak() }
+        show(session.roundOver ? nil : session.current())
     }
 
     private func speak() { if speakTerms, let question { Speaker.shared.say(question.prompt) } }
+}
+
+/// "Try this one again": says why Learn is showing a card you've already seen.
+struct RedealBanner: View {
+    var redeal: Redeal
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+            Text(text).font(.subheadline.weight(.medium))
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(color.opacity(0.35), lineWidth: 1))
+        .accessibilityElement(children: .combine)
+    }
+    private var text: String {
+        switch redeal {
+        case .missedEarlier: return "Try this one again. You missed it a few cards ago."
+        case .missedLastRound: return "Back from last round, where you missed it. Try it again."
+        case .nowTyped: return "You picked this one out of a list. Now type it from memory."
+        }
+    }
+    private var symbol: String {
+        switch redeal {
+        case .missedEarlier, .missedLastRound: return "arrow.counterclockwise.circle.fill"
+        case .nowTyped: return "keyboard"
+        }
+    }
+    private var color: Color {
+        switch redeal {
+        case .missedEarlier, .missedLastRound: return DockStyle.warning
+        case .nowTyped: return DockStyle.accent
+        }
+    }
 }
 
 enum OptionState {

@@ -64,6 +64,8 @@ struct MainWindow: View {
         if Preview.debug(url, app: app, store: store) { return }
         defer { Preview.trace(url, store: store, app: app) }
         guard let request = StudyDockBridge.parse(url) else { return }
+        // StudyDock 2.2 sends what's coming up along with its other links.
+        if let upcoming = StudyDockBridge.upcoming(in: url) { store.receiveUpcoming(upcoming) }
         // A new link replaces an old notice, so the notice can't hold the link's sheet back.
         let alerting = store.message != nil
         func receive(_ show: @escaping @MainActor () -> Void) {
@@ -86,6 +88,12 @@ struct MainWindow: View {
             store.link(deckID, to: item)
             receive { app.open(deckID) }
             app.flash(previous.map { "Linked to “\(item.title)” instead of “\($0.title)”" } ?? "Linked to “\(item.title)”")
+        case .upcoming(let items):
+            // An answer to "what's coming up". Nothing to open; the suggestions just refresh.
+            let asked = app.askingStudyDock
+            store.receiveUpcoming(items)
+            app.heardFromStudyDock()
+            if asked { app.flash(store.advice.isEmpty ? "Nothing coming up in StudyDock" : "Updated from StudyDock") }
         }
     }
 
@@ -99,7 +107,11 @@ struct MainWindow: View {
         case .missing:
             return "StudyDock is the free schoolwork planner CardDock works with. Install it to link decks to your quizzes and tests."
         case .outdated(let version):
-            return "Your StudyDock\(version.isEmpty ? "" : " (\(version))") is from before CardDock, so it can open items but can't link decks or add review sessions. Update to StudyDock 2.1 or later."
+            let named = "Your StudyDock\(version.isEmpty ? "" : " (\(version))")"
+            if StudyDockLauncher.linkVersion >= 1 {
+                return "\(named) can link decks, but suggesting decks from what's coming up needs StudyDock 2.2 or later."
+            }
+            return "\(named) is from before CardDock, so it can open items but can't link decks or add review sessions. Update to StudyDock 2.2 or later."
         }
     }
 
@@ -192,7 +204,7 @@ extension Preview {
         }
     }
 
-    static let pages = ["all", "deck", "flashcards", "learn", "test", "match", "spell", "spell-miss", "drop", "drop-play", "flasher", "flasher-wrong", "flasher-right", "flasher-idle", "flasher-live", "editor", "import", "offer", "schedule", "studydock", "settings"]
+    static let pages = ["all", "deck", "flashcards", "learn", "learn-hint", "learn-wrong", "test", "match", "match-board", "spell", "spell-miss", "drop", "drop-play", "flasher", "flasher-wrong", "flasher-right", "flasher-idle", "flasher-live", "editor", "editor-pictures", "editor-enlarged", "import", "offer", "schedule", "studydock", "settings"]
 
     static func configure(_ page: String?, app: AppState, store: DeckStore) {
         let first = store.decks.first
@@ -201,6 +213,16 @@ extension Preview {
         case "studydock": app.section = .studyDock
         case "settings": app.section = .settings
         case "editor": app.editing = first.map { EditRequest(deck: $0, isNew: false) }
+        case "editor-pictures", "editor-enlarged":
+            if var deck = first {
+                deck.references = samplePictures(store)
+                app.editing = EditRequest(deck: deck, isNew: false)
+                app.previewVariant = page == "editor-enlarged" ? "enlarge" : ""
+            }
+        case "learn-hint", "learn-wrong":
+            app.deckID = first?.id; app.mode = .learn; app.previewPlay = true
+            app.previewVariant = page == "learn-hint" ? "hint" : "wrong"
+        case "match-board": app.deckID = first?.id; app.mode = .match; app.previewPlay = true
         case "import": app.newDeck(importing: true)
         case "offer":
             app.offer = StudyDockOffer(item: StudyDockItem(id: UUID(), title: "Chapter 5 quiz", subject: "History", kind: "quiz", due: Date().addingTimeInterval(86400 * 3)),
@@ -222,8 +244,37 @@ extension Preview {
 
     /// `--demo --render-all <folder>` draws every page into off-screen windows and saves a PNG of
     /// each, without needing SwiftUI to open a window. Used to check the UI from scripts.
+    /// Two simple charts drawn on the spot, standing in for pictures you'd drop in.
+    static func samplePictures(_ store: DeckStore) -> [ReferenceImage] {
+        func draw(_ title: String, _ rows: [[String]], tint: NSColor) -> Data? {
+            let cell = 44.0, width = cell * Double(rows.map(\.count).max() ?? 1) + 24, height = cell * Double(rows.count) + 56
+            let image = NSImage(size: NSSize(width: width, height: height), flipped: true) { _ in
+                NSColor.white.setFill(); NSRect(x: 0, y: 0, width: width, height: height).fill()
+                (title as NSString).draw(at: NSPoint(x: 12, y: 12), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 16), .foregroundColor: NSColor.black])
+                for (r, row) in rows.enumerated() {
+                    for (c, label) in row.enumerated() where !label.isEmpty {
+                        let box = NSRect(x: 12 + Double(c) * cell, y: 44 + Double(r) * cell, width: cell - 3, height: cell - 3)
+                        tint.withAlphaComponent(0.25 + 0.5 * Double((r + c) % 3) / 3).setFill(); NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5).fill()
+                        let text = label as NSString
+                        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.boldSystemFont(ofSize: 14), .foregroundColor: NSColor.black]
+                        let size = text.size(withAttributes: attributes)
+                        text.draw(at: NSPoint(x: box.midX - size.width / 2, y: box.midY - size.height / 2), withAttributes: attributes)
+                    }
+                }
+                return true
+            }
+            return image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+        }
+        let table = [["H", "", "", "", "", "", "", "He"], ["Li", "Be", "B", "C", "N", "O", "F", "Ne"], ["Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar"], ["K", "Ca", "Ga", "Ge", "As", "Se", "Br", "Kr"]]
+        let cell = [["Nu", "Mi", "Ri"], ["ER", "Go", "Ly"], ["Va", "Ch", "CW"]]
+        return [("Periodic table", table, NSColor.systemTeal), ("Cell parts", cell, NSColor.systemGreen)].compactMap { name, rows, tint in
+            draw(name, rows, tint: tint).flatMap { store.importReference(data: $0, name: name) }
+        }
+    }
+
     static func renderAll(into folder: String) {
         Speaker.muted = true
+        StudyCoach.disabledForPreview = true
         // `--pages drop,learn` draws just those.
         var remaining = value("--pages").map { $0.split(separator: ",").map(String.init) } ?? pages
         var keep: [NSWindow] = []
@@ -345,6 +396,9 @@ struct LibraryPage: View {
                     Text(subtitle).foregroundStyle(DockStyle.muted)
                 }
                 if app.section == .studyDock && app.query.isEmpty { StudyDockIntro() }
+                if app.query.isEmpty && (app.section == .all || app.section == .studyDock) && (StudyDockLauncher.isInstalled || store.upcomingUpdated != nil) {
+                    StudyDockAdvicePanel(limit: app.section == .studyDock ? 6 : 3)
+                }
                 if decks.isEmpty { empty } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
                         ForEach(decks) { deck in DeckTile(deck: deck) }
@@ -396,7 +450,7 @@ struct StudyDockIntro: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Works with StudyDock").font(.headline)
                     Hint("Choose Study Flashcards on any StudyDock item to open its deck here, or to make one from the item's notes and files. A linked deck shows a countdown to the quiz and how many cards to study each day.")
-                    if !StudyDockLauncher.isInstalled || StudyDockLauncher.linkVersion < StudyDockBridge.linkVersion {
+                    if !StudyDockLauncher.isInstalled || StudyDockLauncher.linkVersion < StudyDockBridge.minimumVersion(for: "pick") {
                         Button(StudyDockLauncher.isInstalled ? "Update StudyDock" : "Get StudyDock") { NSWorkspace.shared.open(StudyDockLauncher.downloadPage) }.buttonStyle(SecondaryButtonStyle()).padding(.top, 4)
                     }
                 }

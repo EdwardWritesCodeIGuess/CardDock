@@ -253,18 +253,21 @@ struct MatchView: View {
     let deck: Deck
     var report: ((correct: Int, total: Int)) -> Void
     @EnvironmentObject private var store: DeckStore
+    @EnvironmentObject private var app: AppState
     @State private var game: MatchGame?
     @State private var started: Date?
-    @State private var finishedTime: Double?
+    @State private var finished: MatchRun?
+    @State private var place: Int?
     @State private var record = false
     @State private var shaking: Set<Int> = []
     @State private var missFlash: Set<Int> = []
+    @State private var clearing = false
 
     private var live: Deck { store.deck(deck.id) ?? deck }
 
     var body: some View {
         VStack(spacing: 18) {
-            if let game, let started, finishedTime == nil {
+            if let game, let started, finished == nil {
                 HStack {
                     TimelineView(.periodic(from: started, by: 0.1)) { context in
                         Text(String(format: "%.1f s", context.date.timeIntervalSince(started) + game.penalty))
@@ -272,33 +275,60 @@ struct MatchView: View {
                     }
                     if game.penalty > 0 { Text("includes +\(Int(game.penalty)) s for misses").font(.caption).foregroundStyle(DockStyle.danger) }
                     Spacer()
+                    if let best = live.matchLeaderboard.first { Text(String(format: "Best %.1f s", best.time)).font(.subheadline.monospacedDigit()).foregroundStyle(DockStyle.muted) }
                     Text("\(game.tiles.filter(\.matched).count / 2) of \(game.pairCount) pairs").foregroundStyle(DockStyle.muted)
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
                     ForEach(game.tiles) { tile in tileView(tile, selected: game.selected == tile.id) }
                 }
-            } else if let finishedTime {
-                DockCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(record ? "New best time!" : "Done!").font(.system(size: 26, weight: .semibold, design: .rounded))
-                        Text(String(format: "%.1f seconds", finishedTime)).font(.system(size: 40, weight: .bold, design: .rounded)).foregroundStyle(DockStyle.accent)
-                        if let best = live.bestMatchTime { Text(String(format: "Your best: %.1f s", best)).foregroundStyle(DockStyle.muted) }
-                        Button("Play again") { start() }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
-                    }
-                }.frame(maxWidth: 520)
             } else {
-                DockCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Match").font(.system(size: 26, weight: .semibold, design: .rounded))
-                        Text("Click a term, then its definition. Pairs disappear when they match. A wrong pair adds a second to your time.").foregroundStyle(DockStyle.muted)
-                        if let best = live.bestMatchTime { Text(String(format: "Best time: %.1f s", best)).font(.headline) }
-                        Button("Start game") { start() }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
-                    }
-                }.frame(maxWidth: 520)
+                HStack(alignment: .top, spacing: 16) {
+                    if let finished { result(finished) } else { intro }
+                    MatchLeaderboard(runs: live.matchLeaderboard, highlight: finished?.id) { clearing = true }
+                        .frame(width: 360)
+                }
             }
             Spacer(minLength: 0)
         }
         .padding(28).frame(maxWidth: 980)
+        .confirmationDialog("Clear your Match leaderboard for “\(live.title)”?", isPresented: $clearing, titleVisibility: .visible) {
+            Button("Clear Leaderboard", role: .destructive) { store.clearLeaderboard(deck.id); finished = nil }
+        } message: { Text("Your best times on this deck are removed. This can’t be undone.") }
+        .onAppear {
+            // Sample mode only: show the board right after a good game.
+            if app.previewPlay, let run = live.matchLeaderboard.dropFirst().first { finished = run; place = 2 }
+        }
+    }
+
+    private var intro: some View {
+        DockCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Match").font(.system(size: 26, weight: .semibold, design: .rounded))
+                Text("Click a term, then its definition. Pairs disappear when they match. A wrong pair adds a second to your time.").foregroundStyle(DockStyle.muted)
+                if let best = live.matchLeaderboard.first { Text(String(format: "Time to beat: %.1f s", best.time)).font(.headline) }
+                Button("Start game") { start() }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+            }
+        }.frame(maxWidth: .infinity)
+    }
+
+    private func result(_ run: MatchRun) -> some View {
+        let board = live.matchLeaderboard
+        return DockCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    if let place, place <= 3 { Image(systemName: "medal.fill").font(.title).foregroundStyle(MatchLeaderboard.medal(place)) }
+                    Text(record ? "New best time!" : place.map { "#\($0) on your leaderboard" } ?? "Done!").font(.system(size: 26, weight: .semibold, design: .rounded))
+                }
+                Text(String(format: "%.1f seconds", run.time)).font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(DockStyle.accent)
+                Text(MatchLeaderboard.detail(run)).foregroundStyle(DockStyle.muted)
+                if place == nil, let tenth = board.last {
+                    Text(String(format: "Not in your top %d this time. Beat %.1f s to get on the board.", Deck.leaderboardSize, tenth.time)).font(.subheadline).foregroundStyle(DockStyle.muted)
+                } else if !record, let best = board.first, best.id != run.id {
+                    Text(String(format: "%.1f s off your best.", run.time - best.time)).font(.subheadline).foregroundStyle(DockStyle.muted)
+                }
+                Button("Play again") { start() }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+            }
+        }.frame(maxWidth: .infinity)
     }
 
     private func tileView(_ tile: MatchTile, selected: Bool) -> some View {
@@ -318,7 +348,7 @@ struct MatchView: View {
 
     private func start() {
         game = MatchGame(cards: live.cards)
-        started = Date(); finishedTime = nil; record = false
+        started = Date(); finished = nil; place = nil; record = false
     }
 
     private func tap(_ id: Int) {
@@ -333,10 +363,83 @@ struct MatchView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { shaking = []; missFlash = [] }
         }
         if current.isFinished, let started {
-            let time = Date().timeIntervalSince(started) + current.penalty
-            finishedTime = time
-            record = store.matchFinished(deck.id, time: time)
+            let run = MatchRun(time: Date().timeIntervalSince(started) + current.penalty, misses: current.misses, pairs: current.pairCount, date: Date())
+            let outcome = store.matchFinished(deck.id, run: run)
+            place = outcome.place; record = outcome.record
+            finished = run
             report((current.pairCount, current.pairCount + current.misses))
         }
+    }
+}
+
+/// Your ten fastest Match games on a deck.
+struct MatchLeaderboard: View {
+    var runs: [MatchRun]
+    var highlight: UUID?
+    var clear: () -> Void
+
+    var body: some View {
+        DockCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Your best times", systemImage: "trophy.fill").font(.headline).foregroundStyle(DockStyle.ink)
+                    Spacer()
+                    if !runs.isEmpty {
+                        Menu { Button("Clear Leaderboard…", role: .destructive) { clear() } } label: { Image(systemName: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().foregroundStyle(DockStyle.muted)
+                    }
+                }
+                if runs.isEmpty {
+                    Hint("Finish a game and your time shows up here. Your ten fastest games on this deck are kept.")
+                } else {
+                    VStack(spacing: 4) {
+                        ForEach(Array(runs.enumerated()), id: \.element.id) { index, run in row(index + 1, run) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ place: Int, _ run: MatchRun) -> some View {
+        let isNew = run.id == highlight
+        return HStack(spacing: 10) {
+            ZStack {
+                if place <= 3 { Image(systemName: "medal.fill").foregroundStyle(Self.medal(place)) }
+                else { Text("\(place)").font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(DockStyle.muted) }
+            }.frame(width: 22)
+            Text(String(format: "%.1f s", run.time)).font(.system(size: 15, weight: place == 1 ? .bold : .semibold, design: .rounded).monospacedDigit())
+                .frame(width: 64, alignment: .leading)
+            Text(Self.misses(run)).font(.caption).foregroundStyle(DockStyle.muted)
+            Spacer()
+            if isNew { Text("NEW").font(.system(size: 9, weight: .heavy)).tracking(1).foregroundStyle(DockStyle.onAccent).padding(.horizontal, 6).padding(.vertical, 2).background(DockStyle.accent, in: Capsule()) }
+            Text(Self.when(run.date)).font(.caption).foregroundStyle(DockStyle.muted)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(isNew ? DockStyle.soft : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    static func medal(_ place: Int) -> Color {
+        switch place {
+        case 1: return Color(hex: 0xD4A017)
+        case 2: return Color(hex: 0x9EA7B3)
+        default: return Color(hex: 0xB0733C)
+        }
+    }
+
+    static func misses(_ run: MatchRun) -> String {
+        guard let misses = run.misses else { return "" }
+        return misses == 0 ? "no misses" : misses == 1 ? "1 miss" : "\(misses) misses"
+    }
+
+    static func detail(_ run: MatchRun) -> String {
+        [run.pairs.map { "\($0) pairs" }, run.misses.map { $0 == 0 ? "no misses" : $0 == 1 ? "1 miss (+1 s)" : "\($0) misses (+\($0) s)" }].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func when(_ date: Date?) -> String {
+        guard let date else { return "earlier" }
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return date.formatted(date: .omitted, time: .shortened) }
+        if calendar.isDateInYesterday(date) { return "yesterday" }
+        return date.formatted(.dateTime.month(.abbreviated).day())
     }
 }

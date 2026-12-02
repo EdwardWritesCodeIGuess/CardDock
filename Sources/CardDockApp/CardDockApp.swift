@@ -41,8 +41,15 @@ final class AppState: ObservableObject {
     @Published var studyDockProblem: StudyDockProblem?
     /// Set by "Study today's cards": Learn starts with only today's goal.
     @Published var learnToday = false
+    /// Waiting for StudyDock to answer `studydock://upcoming`.
+    @Published var askingStudyDock = false
+    /// StudyDock didn't answer the last time CardDock asked what's coming up.
+    @Published var studyDockSilent = false
+    private var askRun = 0
     /// Sample mode only: start the game, or show a misspelling, so screenshots show a mode in use.
     var previewPlay = false
+    /// Sample mode only: which moment of a mode to show ("hint", "wrong", "enlarge").
+    var previewVariant = ""
     /// A link that arrived while you were editing a deck. It opens when you finish.
     var waiting: (@MainActor () -> Void)?
     private var toastRun = 0
@@ -73,6 +80,22 @@ final class AppState: ObservableObject {
         if let problem = StudyDockLauncher.open(url) { studyDockProblem = problem; return false }
         return true
     }
+
+    /// Asks StudyDock, without bringing it forward, what's coming up. It answers with
+    /// `carddock://upcoming`, which MainWindow hands to the store.
+    func askStudyDock() {
+        if let problem = StudyDockLauncher.open(StudyDockBridge.upcomingRequest(), quietly: true) { studyDockProblem = problem; return }
+        askingStudyDock = true; studyDockSilent = false
+        askRun += 1
+        let run = askRun
+        Task {
+            // StudyDock may need to launch first.
+            try? await Task.sleep(for: .seconds(12))
+            if run == askRun && askingStudyDock { askingStudyDock = false; studyDockSilent = true }
+        }
+    }
+
+    func heardFromStudyDock() { askRun += 1; askingStudyDock = false; studyDockSilent = false }
 
     func open(_ deck: UUID, mode: StudyMode? = nil) {
         if section == .settings { section = .all }   // Back from the deck shouldn't lead to Settings.

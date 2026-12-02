@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import SwiftUI
 import CardDockCore
 
@@ -7,6 +8,9 @@ final class DeckStore: ObservableObject {
     @Published private(set) var snapshot = LibrarySnapshot()
     @Published var message: String?
     @Published private(set) var readOnly = false
+    /// What StudyDock last said is coming up, and when. Kept in upcoming.json, apart from the library.
+    @Published private(set) var upcoming: [UpcomingItem] = []
+    @Published private(set) var upcomingUpdated: Date?
     let directory: URL
     let demo: Bool
     private let file: URL
@@ -22,21 +26,32 @@ final class DeckStore: ObservableObject {
     var streak: Int { Streak.days(history) }
     var minutesToday: Int { history.filter { Calendar.current.isDateInToday($0.finishedAt) }.reduce(0) { $0 + $1.seconds } / 60 }
     var cardsDue: Int { decks.reduce(0) { $0 + $1.dueCards().count } }
+    /// Which decks to make or study next, from what's coming up in StudyDock.
+    var advice: [DeckAdvice] { Advisor.advise(upcoming, decks: decks) }
+    var referencesDirectory: URL { directory.appendingPathComponent("References", isDirectory: true) }
+    private var upcomingFile: URL { directory.appendingPathComponent("upcoming.json") }
 
     init(demo: Bool = false) {
         self.demo = demo
         directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(demo ? "CardDock-Preview" : "CardDock", isDirectory: true)
         file = directory.appendingPathComponent("library.json")
-        if demo { snapshot.decks = Self.samples(); snapshot.history = Self.sampleHistory(snapshot.decks) }
-        else {
+        if demo {
+            snapshot.decks = Self.samples(); snapshot.history = Self.sampleHistory(snapshot.decks)
+            upcoming = Self.sampleUpcoming(snapshot.decks); upcomingUpdated = Date().addingTimeInterval(-240)
+        } else {
             do { snapshot = try LibraryFile.read(from: file) }
             catch {
                 readOnly = true
                 message = "Your saved decks could not be read, so nothing will be changed. They are preserved at \(file.path). Restore a valid copy, then reopen CardDock. \(error.localizedDescription)"
             }
+            if let data = try? Data(contentsOf: upcomingFile), let cache = try? JSONDecoder().decode(UpcomingCache.self, from: data) {
+                upcoming = cache.items; upcomingUpdated = cache.updated
+            }
         }
     }
+
+    private struct UpcomingCache: Codable { var updated: Date; var items: [UpcomingItem] }
 
     func deck(_ id: UUID?) -> Deck? { id.flatMap { id in decks.first { $0.id == id } } }
     func deck(forTask id: UUID) -> Deck? { decks.first { $0.studyDock?.matches(id) == true } }
@@ -83,10 +98,12 @@ final class DeckStore: ObservableObject {
     }
 
     func delete(_ id: UUID) {
-        commit { state in
+        let pictures = deck(id)?.references ?? []
+        let deleted = commit { state in
             state.decks.removeAll { $0.id == id }
             state.history.removeAll { $0.deckID == id }
         }
+        if deleted { discardReferences(pictures) }
     }
 
     func duplicate(_ id: UUID) -> Deck? {
@@ -128,14 +145,18 @@ final class DeckStore: ObservableObject {
         }
     }
 
-    /// Returns true when the time beats the deck's best.
+    /// Adds a finished game to the deck's leaderboard. Returns its place (1 is fastest, nil when it
+    /// missed the top ten) and whether it beat your old best.
     @discardableResult
-    func matchFinished(_ deckID: UUID, time: Double) -> Bool {
-        guard let deck = deck(deckID) else { return false }
-        let record = deck.bestMatchTime.map { time < $0 } ?? true
-        if record { update(deckID) { $0.bestMatchTime = time } }
-        return record
+    func matchFinished(_ deckID: UUID, run: MatchRun) -> (place: Int?, record: Bool) {
+        guard let deck = deck(deckID) else { return (nil, false) }
+        let record = deck.bestMatchTime.map { run.time < $0 } ?? true
+        var place: Int?
+        update(deckID) { place = $0.addMatchRun(run) }
+        return (place, record)
     }
+
+    func clearLeaderboard(_ deckID: UUID) { update(deckID) { $0.matchRuns = []; $0.bestMatchTime = nil } }
 
     /// Returns true when the score beats the deck's best.
     @discardableResult
@@ -144,6 +165,48 @@ final class DeckStore: ObservableObject {
         let record = deck.bestDropScore.map { score > $0 } ?? true
         if record { update(deckID) { $0.bestDropScore = score } }
         return record
+    }
+
+    // MARK: Reference pictures
+
+    func referenceURL(_ image: ReferenceImage) -> URL { referencesDirectory.appendingPathComponent(image.file) }
+
+    /// Largest picture kept, so one dropped by mistake can't fill the disk.
+    static let referenceLimit = 50 * 1024 * 1024
+
+    /// Copies a picture file into CardDock's References folder. Nil when it isn't a picture.
+    func importReference(from url: URL) -> ReferenceImage? {
+        guard !readOnly else { message = "CardDock is read-only until your saved decks can be read."; return nil }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size <= Self.referenceLimit, NSImage(contentsOf: url)?.isValid == true else { return nil }
+        let ext = url.pathExtension.isEmpty ? "png" : url.pathExtension.lowercased()
+        let stored = "\(UUID().uuidString).\(ext)"
+        do {
+            try FileManager.default.createDirectory(at: referencesDirectory, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: url, to: referencesDirectory.appendingPathComponent(stored))
+        } catch { message = "Could not keep that picture: \(error.localizedDescription)"; return nil }
+        return ReferenceImage(name: url.deletingPathExtension().lastPathComponent, file: stored)
+    }
+
+    /// Saves picture data dragged from a browser or another app, as PNG.
+    func importReference(data: Data, name: String) -> ReferenceImage? {
+        guard !readOnly else { message = "CardDock is read-only until your saved decks can be read."; return nil }
+        guard data.count <= Self.referenceLimit, let image = NSImage(data: data), image.isValid,
+              let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return nil }
+        let stored = "\(UUID().uuidString).png"
+        do {
+            try FileManager.default.createDirectory(at: referencesDirectory, withIntermediateDirectories: true)
+            try png.write(to: referencesDirectory.appendingPathComponent(stored), options: .atomic)
+        } catch { message = "Could not keep that picture: \(error.localizedDescription)"; return nil }
+        return ReferenceImage(name: name, file: stored)
+    }
+
+    /// Deletes stored pictures that no saved deck uses.
+    func discardReferences(_ images: [ReferenceImage]) {
+        let inUse = Set(decks.flatMap { $0.references ?? [] }.map(\.file))
+        for image in images where !inUse.contains(image.file) { try? FileManager.default.removeItem(at: referenceURL(image)) }
     }
 
     // MARK: StudyDock
@@ -167,6 +230,15 @@ final class DeckStore: ObservableObject {
         update(deckID) { deck in
             if deck.studyDock?.sessionIDs.contains(sessionID) == false { deck.studyDock?.sessionIDs.append(sessionID) }
         }
+    }
+
+    /// Keeps StudyDock's list of what's coming up, and brings linked decks' titles and dates up to date.
+    func receiveUpcoming(_ items: [UpcomingItem]) {
+        upcoming = items; upcomingUpdated = Date()
+        for item in items { refresh(from: item.item) }
+        guard !demo else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(UpcomingCache(updated: Date(), items: items)) { try? data.write(to: upcomingFile, options: .atomic) }
     }
 
     /// StudyDock sends the item's current title and date with every link, so keep ours fresh.
@@ -206,7 +278,10 @@ final class DeckStore: ObservableObject {
             if level == .mastered { cells.cards[i].progress.nextReview = now.addingTimeInterval(86400) }
         }
         cells.cards[1].starred = true; cells.cards[4].starred = true
-        cells.bestMatchTime = 14.2; cells.bestDropScore = 340; cells.lastStudied = now
+        cells.bestDropScore = 340; cells.lastStudied = now
+        for (days, time, misses) in [(1.0, 14.2, 0), (3.0, 15.8, 1), (2.0, 17.4, 2), (6.0, 19.9, 1), (5.0, 23.1, 3)] {
+            cells.addMatchRun(MatchRun(time: time, misses: misses, pairs: 6, date: now.addingTimeInterval(-86400 * days)))
+        }
 
         var spanish = deck("Unit 3 vocabulary", "Spanish", "La casa y la familia.", [
             ("la cocina", "the kitchen"), ("el dormitorio", "the bedroom"), ("el baño", "the bathroom"),
@@ -233,6 +308,21 @@ final class DeckStore: ObservableObject {
             ("Axis of symmetry", "x = −b / 2a")
         ])
         return [cells, spanish, gatsby, math]
+    }
+
+    /// What sample StudyDock has coming up: the two linked decks' quiz and test, a test with no deck
+    /// yet, a quiz an unlinked deck fits, and a project.
+    static func sampleUpcoming(_ decks: [Deck]) -> [UpcomingItem] {
+        let now = Date()
+        var items = decks.compactMap { deck in
+            deck.studyDock.map { UpcomingItem(id: $0.taskID, title: $0.title, subject: $0.subject, kind: $0.kind, due: $0.due ?? now, notes: 300) }
+        }
+        items += [
+            UpcomingItem(id: UUID(), title: "Periodic table test", subject: "Chemistry", kind: "test", due: now.addingTimeInterval(86400 * 4), notes: 1800),
+            UpcomingItem(id: UUID(), title: "Gatsby chapters 1–3 quiz", subject: "English", kind: "quiz", due: now.addingTimeInterval(86400 * 3)),
+            UpcomingItem(id: UUID(), title: "Civil War presentation", subject: "History", kind: "project", due: now.addingTimeInterval(86400 * 12))
+        ]
+        return items
     }
 
     static func sampleHistory(_ decks: [Deck]) -> [StudyRecord] {

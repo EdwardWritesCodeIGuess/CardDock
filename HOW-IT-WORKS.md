@@ -39,7 +39,7 @@ In StudyDock, right-click any item and choose **Study Flashcards**, or open the 
 - **The item already has a deck.** CardDock opens it. This also works for review sessions that CardDock added to StudyDock: they open the deck they were planned for.
 - **No deck yet.** CardDock asks **Flashcards for "Chapter 5 quiz"** and offers two choices:
   - **Make a new deck.** The deck is named after the item and linked to it. It starts with cards found in the item's notes and in the text of its attached files. The editor opens so you can check and fix them before saving.
-  - **Use a deck you already have.** Links that deck to the item. Decks from the same class are listed first.
+  - **Use a deck you already have.** Links that deck to the item. Decks from the same class are listed first (“Chem” counts as “Chemistry Honors”).
 
 **How cards are found in notes.** Each line shaped like *term – definition* becomes a card. A tab, dash, colon, or `=` can separate the term from the definition, and bullets and numbering are removed. To avoid junk cards:
 
@@ -87,7 +87,21 @@ Nothing is saved until you press **Add**. Later, **Study Flashcards** on that se
 
 **Open in StudyDock** on a linked deck opens the item in StudyDock. If the item was deleted, StudyDock says so.
 
-### 6. Matching looks
+### 6. See which deck to make next
+
+**Up next from StudyDock** sits at the top of All Decks (three suggestions) and For StudyDock (six). **Refresh** asks StudyDock what's coming up; StudyDock answers in the background without coming forward. Study Flashcards and Link from StudyDock 2.2 bring the list along too, so it's usually current already.
+
+Only unfinished quizzes, tests, and projects in the next 30 days count. Each one gets a weight from 0 to 100, shown as High, Medium, or Low:
+
+- **What it is:** a test 1, a quiz 0.7, a project 0.35.
+- **How soon:** full weight within a day, half at four days, a quarter at ten.
+- **How ready you are:** for a linked deck, multiplied by 0.2 + 0.8 × the share of cards not yet mastered, so a mastered deck still shows but sinks.
+
+Then one button: **Make Deck** when nothing is linked (StudyDock sends the item's notes so the new deck starts with cards found there), **Link Deck** when an unlinked deck in the same class shares a word or number with the item's title (or is the only one in that class), or **Study** to run Learn on today's cards.
+
+Class names match loosely, so you don't have to type them the same way in both apps: “Chem” counts as “Chemistry Honors”, “AP Bio” as “Biology”, “Spanish II” as “Spanish 2”, and “Precalc” as “Pre-Calculus”. Different numbers or a different first word keep classes apart, so “Algebra 1” isn't “Algebra 2” and “Pre-Calculus” isn't “Calculus”. The rule lives in `ClassName.swift`, with an identical copy in StudyDock.
+
+### 7. Matching looks
 
 Both apps have the same six themes (Classic Dock, Ocean, Sunrise, Lavender, Midnight, Graphite) plus Automatic. StudyDock sends its current theme with every link, and CardDock switches to match. To keep CardDock's own theme, turn off **Match StudyDock's theme** in CardDock's Settings.
 
@@ -127,6 +141,9 @@ Neither app reads the other's files. For each linked deck, CardDock keeps a smal
 | `studydock://pick?deck=…&name=…&subject=…` | CardDock | Link to StudyDock… |
 | `studydock://add?id=…&title=…&due=…&minutes=…&notes=…` | CardDock | Plan a Review Session… The new item uses `id`, which is how Study Flashcards on it finds the deck later. |
 | `studydock://task/<id>` | CardDock | Open in StudyDock |
+| `studydock://upcoming` | CardDock | Refresh in Up next from StudyDock. StudyDock answers without showing anything. |
+| `carddock://upcoming?items=…` | StudyDock | The answer: what's coming up, as a JSON list of titles, classes, kinds, dates, and how much note text each has |
+| `studydock://cards?task=…` | CardDock | Make Deck on a suggestion. StudyDock answers with its usual Study Flashcards link. |
 
 StudyDock also sends its `theme` along. Every value is percent-encoded, a literal `+` is sent as `%2B`, and dates are ISO 8601. All fields are listed in [INTEGRATION.md](INTEGRATION.md).
 
@@ -154,7 +171,7 @@ sequenceDiagram
 
 ### How CardDock knows StudyDock is new enough
 
-StudyDock 2.1's `Info.plist` contains `CardDockLinkVersion = 1`. Before sending a `pick` or `add` link, CardDock reads that value from the StudyDock that macOS would open. It reads it fresh every time, so updating StudyDock takes effect without restarting CardDock. StudyDock 2.0 doesn't have the key, so CardDock explains the problem instead of sending a link StudyDock would ignore.
+StudyDock 2.1's `Info.plist` contains `CardDockLinkVersion = 1`, and 2.2's contains `2`. Before sending a link, CardDock reads that value from the StudyDock that macOS would open: `pick` and `add` need 1, `upcoming` and `cards` need 2. It reads it fresh every time, so updating StudyDock takes effect without restarting CardDock. StudyDock 2.0 doesn't have the key, so CardDock explains the problem instead of sending a link StudyDock would ignore.
 
 If the link format ever changes, bump the version in both repositories together:
 
@@ -182,10 +199,13 @@ StudyDock's main window is a single window rather than a window group. A window 
 
 **The six modes:**
 
-- **Learn**: rounds of 7 cards, weakest first. Each card is multiple choice first, then typed. A miss comes back later in the same round. Cards already *Almost there* skip straight to typing.
+- **Learn**: rounds of 7 cards, weakest first. Each card is multiple choice first, then typed. A miss comes back later in the same round. Cards already *Almost there* skip straight to typing. A card you've seen before says why it's back: missed a few cards ago, missed last round, or right in multiple choice and now typed.
+  - **Hint** gives a clue first, then stronger help. For multiple choice the stronger help rules out wrong choices, the least likely first, until two are left. For typed answers it's the first letter of each word, then about half the letters. The first clue comes from Apple Intelligence when it's available; it's asked not to use any word from the answer, and CardDock checks anyway (forms like "shipping" for "ships" count) and asks once more, then falls back to the answer's shape ("2 words: 5 and 9 letters").
+  - **Shift-click** a choice (or right-click › Rule Out) to cross it out; a crossed-out choice can't be picked by accident until you shift-click it back.
+  - **Why it's wrong.** If your answer is another card's, it says whose. If it's a near miss, it says the spelling is off. If you had some of the key words, it says which ones are missing. Apple Intelligence then explains the difference and gives a way to remember it.
 - **Test**: true/false, multiple choice, written, and matching (up to 5 pairs per question). It's graded at the end, with **I was right** for answers the grader got wrong.
 - **Flashcards**: flip, sort into *Know it* and *Still learning*, then study only the misses.
-- **Match**: pair terms against the clock. A wrong pair adds a second, and the best time is saved per deck.
+- **Match**: pair terms against the clock. A wrong pair adds a second. Your ten fastest games per deck make a personal leaderboard (time, misses, date), and a new game shows its place on it. A best time from before the leaderboard stays on it as "earlier".
 - **Spell**: hear the answer and type it. Unlike everywhere else, accents and every letter count. A miss shows the answer letter by letter, with letters you got in green, letters you missed in red, and extra ones struck through. You type it correctly once, and the card returns at the end. The read-aloud language is worked out from the whole side of the deck, so one short word isn't read with the wrong accent.
 - **Drop**: cards fall; type each answer before it lands. Points are 10 × level, plus a bonus for clearing a card early. The level rises every 5 cards, and cards fall faster (12 seconds a screen at first, down to 4.5) and more of them at once (up to 4). Three landings end it. The game pauses when you switch apps.
 

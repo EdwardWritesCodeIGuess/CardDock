@@ -104,6 +104,10 @@ public struct Deck: Codable, Identifiable, Equatable, Sendable {
     public var bestMatchTime: Double?
     public var bestDropScore: Int?
     public var studySeconds: Int
+    /// Your fastest Match games on this deck. Nil in libraries saved before the leaderboard.
+    public var matchRuns: [MatchRun]?
+    /// Pictures kept beside the deck editor for reference, like a periodic table.
+    public var references: [ReferenceImage]?
 
     public init(id: UUID = UUID(), title: String, subject: String = "", summary: String = "", cards: [Card] = [], studyDock: StudyDockLink? = nil, now: Date = Date()) {
         self.id = id; self.title = title; self.subject = subject; self.summary = summary; self.cards = cards
@@ -124,6 +128,57 @@ public struct Deck: Codable, Identifiable, Equatable, Sendable {
         let days = max(1, calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: due)).day ?? 1)
         return Int((Double(left) / Double(days)).rounded(.up))
     }
+}
+
+/// One finished game of Match, kept for the deck's personal leaderboard.
+public struct MatchRun: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var time: Double
+    /// Wrong pairs, each already counted in `time` as a second. Nil for a best time saved before
+    /// the leaderboard existed.
+    public var misses: Int?
+    public var pairs: Int?
+    public var date: Date?
+    public init(id: UUID = UUID(), time: Double, misses: Int?, pairs: Int?, date: Date?) {
+        self.id = id; self.time = time; self.misses = misses; self.pairs = pairs; self.date = date
+    }
+}
+
+extension Deck {
+    public static let leaderboardSize = 10
+
+    /// Your best Match games on this deck, fastest first. A best time saved before the leaderboard
+    /// existed is kept as its first entry.
+    public var matchLeaderboard: [MatchRun] {
+        if let runs = matchRuns, !runs.isEmpty { return runs.sorted(by: Self.faster) }
+        guard let best = bestMatchTime else { return [] }
+        return [MatchRun(id: UUID(uuidString: "00000000-0000-0000-0000-00000000BE57")!, time: best, misses: nil, pairs: nil, date: nil)]
+    }
+
+    /// Adds a finished game. Returns its place on the board (1 is fastest), or nil when it was
+    /// slower than all of the top ten.
+    @discardableResult
+    public mutating func addMatchRun(_ run: MatchRun) -> Int? {
+        let board = Array((matchLeaderboard + [run]).sorted(by: Self.faster).prefix(Self.leaderboardSize))
+        matchRuns = board
+        bestMatchTime = board.first?.time
+        return board.firstIndex { $0.id == run.id }.map { $0 + 1 }
+    }
+
+    /// Faster first; a tie goes to the game played first.
+    static func faster(_ a: MatchRun, _ b: MatchRun) -> Bool {
+        a.time != b.time ? a.time < b.time : (a.date ?? .distantPast) < (b.date ?? .distantPast)
+    }
+}
+
+/// A picture saved with a deck. The file lives in CardDock's References folder.
+public struct ReferenceImage: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public var id: UUID
+    /// The original file name, shown as a caption.
+    public var name: String
+    /// The stored file's name inside the References folder.
+    public var file: String
+    public init(id: UUID = UUID(), name: String, file: String) { self.id = id; self.name = name; self.file = file }
 }
 
 public enum StudyMode: String, Codable, CaseIterable, Identifiable, Sendable {

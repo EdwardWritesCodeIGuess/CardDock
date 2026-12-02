@@ -34,14 +34,19 @@ enum StudyDockLauncher {
     /// every StudyDock; `add` and `pick` need one that knows CardDock.
     static func problem(for action: String) -> StudyDockProblem? {
         guard isInstalled else { return .missing }
-        if action != "task" && linkVersion < StudyDockBridge.linkVersion { return .outdated(version: version) }
+        if linkVersion < StudyDockBridge.minimumVersion(for: action) { return .outdated(version: version) }
         return nil
     }
 
     /// Opens the link in StudyDock, or returns what's in the way so the caller can explain it.
-    static func open(_ url: URL) -> StudyDockProblem? {
+    /// `quietly` leaves CardDock in front, for links StudyDock answers without showing anything.
+    static func open(_ url: URL, quietly: Bool = false) -> StudyDockProblem? {
         if let problem = problem(for: url.host ?? "") { return problem }
-        NSWorkspace.shared.open(url)
+        if quietly, let app {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = false
+            NSWorkspace.shared.open([url], withApplicationAt: app, configuration: configuration)
+        } else { NSWorkspace.shared.open(url) }
         return nil
     }
 }

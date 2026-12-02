@@ -194,6 +194,90 @@ enum CoreChecks {
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "UTC")!
         let history = [0, 1, 2, 4].map { StudyRecord(deckID: deckID, mode: .learn, seconds: 60, finishedAt: now.addingTimeInterval(Double(-$0) * 86400)) }
         check(Streak.days(history, now: now, calendar: calendar) == 3, "Streak counts consecutive days")
+        // Learn: telling you when a card is dealt again
+        var again = LearnSession(cards: Array(cards.prefix(4)), roundSize: 4, seed: 11)
+        again.startRound()
+        let missedCard = again.current()!
+        check(again.redeal(for: missedCard.cardID) == nil, "A card's first showing isn't a redeal")
+        again.answer(missedCard, correct: false)
+        while let next = again.current(), next.cardID != missedCard.cardID { again.answer(next, correct: true) }
+        check(again.redeal(for: missedCard.cardID) == .missedEarlier, "A missed card coming back in the round says so")
+        again.answer(again.current()!, correct: false)
+        while !again.roundOver { again.answer(again.current()!, correct: true) }
+        again.startRound()
+        check(again.redeal(for: missedCard.cardID) == .missedLastRound, "A card missed last round says so")
+        let typedNext = again.queue.first { $0 != missedCard.cardID }
+        check(typedNext.map { again.redeal(for: $0) } == .nowTyped, "A card right in multiple choice says it's now typed")
+
+        // Hints never give the answer away
+        check(Coach.leaks("Think of the cell's shipping center.", answer: "Packages and ships proteins"), "A hint using a form of an answer word leaks")
+        check(!Coach.leaks("Think of the cell's post office that labels and sends things out.", answer: "Packages and ships proteins"), "A hint about the idea doesn't leak")
+        check(Coach.leaks("It's the Golgi apparatus!", answer: "Golgi apparatus") && Coach.leaks("Starts like golgi", answer: "Golgi apparatus"), "Naming a short answer leaks")
+        check(!Coach.leaks("This is how a cell gets energy out of what it eats.", answer: "Releases energy from food through cellular respiration"), "One shared word from a long definition is allowed")
+        let golgi = Coach.builtInHints(for: "Golgi apparatus")
+        check(golgi.count == 3 && golgi[0] == "2 words: 5 and 9 letters." && golgi[1].hasPrefix("G _ _ _ _") && golgi.allSatisfy { !$0.lowercased().contains("golgi") }, "Built-in hints go from shape to first letters to half the letters")
+        check(Coach.builtInHints(for: "Releases energy from food through cellular respiration").last == "It begins: “Releases energy from …”", "Long answers get first letters, then their opening words")
+        check(Coach.builtInHints(for: "ox").allSatisfy { $0 != "o x" }, "A tiny answer is never spelled out")
+        let choices = ["Builds proteins", "Packages and ships proteins", "Stores water", "Holds DNA"]
+        check(!Coach.ruleOutOrder(options: choices, answer: "Packages and ships proteins").contains(1) && Coach.ruleOutOrder(options: choices, answer: "Packages and ships proteins").last == 0, "Ruling out keeps the answer and leaves the closest wrong one for last")
+        check(Coach.tidy("Hint: \"Think of a post office.\"") == "Think of a post office.", "Model replies lose labels and quotes")
+
+        // Why it's wrong
+        let organelles = [Card(term: "Ribosome", definition: "Builds proteins from amino acids"), Card(term: "Golgi apparatus", definition: "Packages and ships proteins"), Card(term: "Vacuole", definition: "Stores water, food, and waste")]
+        let golgiQuestion = LearnQuestion(cardID: organelles[1].id, prompt: "Golgi apparatus", answer: "Packages and ships proteins", format: .written)
+        let mixup = Coach.whyWrong(given: "Builds proteins from amino acids", question: golgiQuestion, answerWith: .definition, cards: organelles)
+        check(mixup?.contains("Ribosome") == true, "Choosing another card's definition says whose it is")
+        let backwards = LearnQuestion(cardID: organelles[1].id, prompt: "Packages and ships proteins", answer: "Golgi apparatus", format: .written)
+        check(Coach.whyWrong(given: "ribosome", question: backwards, answerWith: .term, cards: organelles)?.contains("Builds proteins") == true, "Typing another card's term says what that term means")
+        check(Coach.whyWrong(given: "Golgi aparatis", question: backwards, answerWith: .term, cards: organelles)?.hasPrefix("Close") == true, "A near miss is called a spelling slip")
+        check(Coach.whyWrong(given: "it ships stuff", question: golgiQuestion, answerWith: .definition, cards: organelles)?.contains("“packages”") == true, "A partial answer says what's missing")
+        check(Coach.whyWrong(given: "", question: golgiQuestion, answerWith: .definition, cards: organelles) == nil, "Don't know has nothing to explain")
+
+        // Match leaderboard
+        var board = Deck(title: "Board", cards: cards)
+        board.bestMatchTime = 20
+        check(board.matchLeaderboard.count == 1 && board.matchLeaderboard[0].date == nil, "A best time from before the leaderboard is kept")
+        check(board.addMatchRun(MatchRun(time: 15, misses: 0, pairs: 6, date: now)) == 1 && board.bestMatchTime == 15, "A faster game takes first place")
+        for time in stride(from: 21.0, through: 30.0, by: 1) { board.addMatchRun(MatchRun(time: time, misses: 1, pairs: 6, date: now)) }
+        check(board.matchLeaderboard.count == 10 && board.matchLeaderboard.map(\.time) == board.matchLeaderboard.map(\.time).sorted(), "The board keeps ten, fastest first")
+        check(board.addMatchRun(MatchRun(time: 99, misses: 9, pairs: 6, date: now)) == nil && board.addMatchRun(MatchRun(time: 16, misses: 0, pairs: 6, date: now)) == 2, "Slow games miss the board; others get their place")
+
+        // What's coming up in StudyDock
+        let soonTest = UpcomingItem(id: UUID(), title: "Chem test: periodic table", subject: "Chemistry", kind: "test", due: now.addingTimeInterval(86400 * 2), notes: 900)
+        let laterQuiz = UpcomingItem(id: UUID(), title: "Spanish quiz", subject: "Spanish", kind: "quiz", due: now.addingTimeInterval(86400 * 9))
+        let homework = UpcomingItem(id: UUID(), title: "Worksheet", subject: "Math", kind: "homework", due: now.addingTimeInterval(86400))
+        let past = UpcomingItem(id: UUID(), title: "Old test", subject: "Math", kind: "test", due: now.addingTimeInterval(-86400 * 2))
+        let decoded = UpcomingItem.decodeList(UpcomingItem.encodeList([soonTest, laterQuiz]))
+        check(decoded?.count == 2 && decoded?[0].id == soonTest.id && abs((decoded?[0].due ?? now).timeIntervalSince(soonTest.due)) < 1 && decoded?[0].notes == 900, "Upcoming lists round-trip")
+        let reply = StudyDockBridge.build("carddock", "upcoming", ["items": UpcomingItem.encodeList([soonTest])])
+        check(StudyDockBridge.parse(reply).map { if case .upcoming(let items) = $0 { return items.count == 1 } else { return false } } == true, "Upcoming answers parse")
+        let carrying = StudyDockBridge.study(item, upcoming: [soonTest, laterQuiz])
+        check(StudyDockBridge.upcoming(in: carrying)?.count == 2 && StudyDockBridge.upcoming(in: url) == nil, "Study links can carry what's coming up")
+        check(StudyDockBridge.minimumVersion(for: "task") == 0 && StudyDockBridge.minimumVersion(for: "pick") == 1 && StudyDockBridge.minimumVersion(for: "upcoming") == 2 && StudyDockBridge.minimumVersion(for: "cards") == 2, "Each StudyDock link needs the right version")
+        var spanishDeck = Deck(title: "Unit 3 vocabulary", subject: "Spanish", cards: Array(cards.prefix(4)))
+        spanishDeck.studyDock = StudyDockLink(taskID: laterQuiz.id, title: laterQuiz.title, kind: "quiz", due: laterQuiz.due)
+        let advice = Advisor.advise([laterQuiz, homework, past, soonTest], decks: [spanishDeck], now: now)
+        check(advice.map(\.item.id) == [soonTest.id, laterQuiz.id], "Advice skips homework and past items, sooner tests first")
+        check(advice.first?.action == .make && advice.last?.action == .study(spanishDeck.id), "No deck means make one; a linked deck means study it")
+        for i in spanishDeck.cards.indices { spanishDeck.cards[i].progress.mastery = .mastered }
+        let ready = Advisor.advise([laterQuiz], decks: [spanishDeck], now: now)[0].weight
+        check(ready < advice.last!.weight, "A deck you've mastered matters less")
+        let gatsby = Deck(title: "Gatsby chapters 1-3", subject: "English", cards: Array(cards.prefix(3)))
+        let gatsbyQuiz = UpcomingItem(id: UUID(), title: "Gatsby quiz", subject: "English", kind: "quiz", due: now.addingTimeInterval(86400 * 3))
+        check(Advisor.advise([gatsbyQuiz], decks: [gatsby], now: now).first?.action == .link(gatsby.id), "An unlinked deck in the same class is suggested for linking")
+        check(Advisor.urgency(days: 0.5) == 1 && Advisor.urgency(days: 4) == 0.5, "Urgency is full within a day and half at four days")
+
+        let sameClasses = [("Chem", "Chemistry Honors"), ("AP Bio", "Biology"), ("Spanish II", "Spanish 2"), ("Precalc", "Pre-Calculus"),
+                           ("Biology (Period 3)", "bio"), ("Chemistry Period 3", "Chem"), ("10th grade math", "Math 10"),
+                           ("Pre-AP Biology", "Biology"), ("ELA", "English 10"), ("Comp Sci", "AP Computer Science"), ("english", "English")]
+        check(sameClasses.allSatisfy { ClassName.same($0.0, $0.1) && ClassName.same($0.1, $0.0) }, "Short and fancy class names still match")
+        let otherClasses = [("Algebra 1", "Algebra 2"), ("Pre-Calculus", "Calculus"), ("US History", "World History"), ("Chem", "Biochemistry"),
+                            ("Pre-Algebra", "Precalc"), ("Biology", "Chemistry"), ("", ""), ("Chem", "")]
+        check(otherClasses.allSatisfy { !ClassName.same($0.0, $0.1) && !ClassName.same($0.1, $0.0) }, "Different classes don't match")
+        let ions = Deck(title: "Polyatomic ions", subject: "Chem", cards: Array(cards.prefix(3)))
+        let unitTest = UpcomingItem(id: UUID(), title: "Unit 4 test", subject: "Chemistry Honors", kind: "test", due: now.addingTimeInterval(86400 * 6))
+        check(Advisor.advise([unitTest], decks: [ions], now: now).first?.action == .link(ions.id), "A deck in “Chem” is suggested for a “Chemistry Honors” test")
+
         print("\(passed) behavioral checks passed.")
     }
 }
